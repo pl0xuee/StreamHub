@@ -14,15 +14,10 @@ fork that bundles the licensed Widevine CDM (vanilla Electron cannot play these 
 Grab the latest `StreamHub.AppImage` from
 [Releases](https://github.com/pl0xuee/StreamHub/releases).
 
-It needs **FUSE 2** (`libfuse.so.2`), which many distros no longer ship by default:
+Since v0.7.0 it no longer needs FUSE 2 (`libfuse2`). The AppImage carries its own FUSE
+library and only needs `fusermount3`, which current distros ship by default (package `fuse3`).
 
-| Distro | |
-| --- | --- |
-| Arch / CachyOS | `sudo pacman -S fuse2` |
-| Debian / Ubuntu | `sudo apt install libfuse2` |
-| Fedora | `sudo dnf install fuse` |
-
-Or skip FUSE entirely: `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.AppImage`.
+No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.AppImage`.
 
 ## Know before you install
 

@@ -166,7 +166,7 @@ jobs:
             Download `StreamHub.AppImage`, then:
             ```bash
             chmod +x StreamHub.AppImage
-            ./StreamHub.AppImage        # needs FUSE 2 (see the README)
+            ./StreamHub.AppImage
             ```
 
             Playback caps at ~720p on the DRM services (a Linux/Widevine limitation);
