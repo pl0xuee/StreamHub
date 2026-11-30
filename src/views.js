@@ -587,8 +587,11 @@ class ViewManager {
     // why. Show our own page instead, which goes back to the address once the connection returns.
     // ERR_ABORTED (-3) is not a failure: it is a navigation replaced by another, or one we stopped.
     wc.on('did-fail-load', (_e, errorCode, _desc, validatedURL, isMainFrame) => {
-      if (!isMainFrame || errorCode === -3 || view.__setupPage) return;
+      if (!isMainFrame || errorCode === -3 || view.__setupPage || wc.isDestroyed()) return;
       if (!/^https?:/.test(validatedURL || '')) return;
+      // Remembered so a reload from the offline page retries the site (see reloadView), not the
+      // offline page itself.
+      view.__failedUrl = validatedURL;
       wc.loadFile(path.join(__dirname, 'ui', 'offline.html'), {
         query: { name: service.name, color: service.color || '#5aa9c9', url: validatedURL },
       });
@@ -1187,18 +1190,23 @@ class ViewManager {
     ).catch(() => {});
   }
 
+  // Reload a view — or, if it is standing on the offline page, go back to the address that failed:
+  // reloading that page would only show it again.
+  reloadView(view) {
+    const wc = view && view.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    if (view.__failedUrl && wc.getURL().startsWith('file:')) wc.loadURL(view.__failedUrl);
+    else wc.reload();
+  }
+
   reloadActive() {
-    const wc = this.getActiveWebContents();
-    if (wc && !wc.isDestroyed()) wc.reload();
+    this.reloadView(this.active);
   }
 
   // Reload a service's live views — used when its ad-blocking setting changes, which applies to
   // the whole session and so to every pane showing it.
   reloadService(service) {
-    for (const view of this.viewsForService(service.id)) {
-      const wc = view.webContents;
-      if (wc && !wc.isDestroyed()) wc.reload();
-    }
+    for (const view of this.viewsForService(service.id)) this.reloadView(view);
   }
 
   // Reload every live service. Toggling the ad blocker only changes how *new* requests are
@@ -1209,8 +1217,7 @@ class ViewManager {
       // The setup page makes no requests the blocker could touch, and reloading it throws away
       // whatever address is half-typed into it.
       if (view.__setupPage) continue;
-      const wc = view.webContents;
-      if (wc && !wc.isDestroyed()) wc.reload();
+      this.reloadView(view);
     }
   }
 

@@ -704,7 +704,8 @@ let widevineWarned = false;
 
 // Tell the user protected video will not play, the first time they open a service that needs
 // Widevine while it is missing. Only while online: offline, the view shows its offline page
-// instead (views.js), and the warning would be noise. Non-blocking, and offers the restart that fetches it again.
+// instead (views.js), and the warning would be noise. Non-blocking, and offers the restart that
+// fetches it again.
 async function warnWidevineIfNeeded(service) {
   if (!widevineError || widevineWarned || !needsWidevine(service) || !net.isOnline()) return;
   widevineWarned = true;
@@ -789,6 +790,7 @@ function setGridMode(on) {
       // adoptAsPrimary in views.js.
       if (primaryPane) viewManager.adoptAsPrimary(primaryPane.paneId);
       viewManager.show(service);
+      warnWidevineIfNeeded(service);
     }
   }
   persist();
@@ -1255,7 +1257,8 @@ ipcMain.on('add-grid-pane', (_e, serviceId) => {
   gridPanes.push({ paneId: newPaneId(serviceId), serviceId });
   viewManager.showGrid(reconcileGrid());
   persist();
-  broadcast();  warnWidevineIfNeeded(config.services.find((s) => s.id === serviceId));
+  broadcast();
+  warnWidevineIfNeeded(config.services.find((s) => s.id === serviceId));
 });
 
 // Close one pane, identified by pane id so that closing the first of two Twitch tiles leaves the
