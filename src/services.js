@@ -26,6 +26,19 @@ const DEFAULT_SERVICES = [
   { id: 'jellyfin',    name: 'Jellyfin',    url: '',                              color: '#aa5cc3', selfHosted: true },
 ];
 
+// Built-in services whose video is Widevine-protected, so they cannot play without the CDM that
+// castLabs downloads at startup. Matched by id rather than stored on the entry: the user's list
+// is a saved copy (config.js), so a new field here would never reach entries saved before it.
+// A site the user added themselves is unknown, and is not warned about.
+const DRM_SERVICE_IDS = new Set([
+  'netflix', 'prime', 'disney', 'max', 'hulu', 'youtubetv', 'appletv', 'paramount', 'peacock',
+  'crunchyroll',
+]);
+
+function needsWidevine(service) {
+  return Boolean(service && DRM_SERVICE_IDS.has(service.id));
+}
+
 // A self-hosted service that has not been pointed at a server yet. Its view loads the setup
 // page instead of a site (views.js), and the address the user gives there is saved onto the
 // entry as its `url` (main.js), after which it behaves like every other service.
@@ -181,6 +194,7 @@ function jellyfinArg(serverUrl) {
 module.exports = {
   DEFAULT_SERVICES,
   needsSetup,
+  needsWidevine,
   normalizeServerUrl,
   identityArg,
   jellyfinArg,

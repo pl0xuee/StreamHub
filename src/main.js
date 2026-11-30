@@ -13,6 +13,7 @@ const {
   Menu,
   Tray,
   nativeImage,
+  net,
   powerSaveBlocker,
   screen,
   shell,
@@ -21,7 +22,7 @@ const {
 const { autoUpdater } = require('electron-updater');
 
 const configStore = require('./config');
-const { normalizeServerUrl } = require('./services');
+const { normalizeServerUrl, needsWidevine } = require('./services');
 const { ViewManager, GRID_LAYOUTS } = require('./views');
 const { adblocker } = require('./adblock');
 const { cleanEnhance } = require('./enhance');
@@ -694,6 +695,38 @@ function stopAdblockStats() {
   adblockStatsTimer = null;
 }
 
+// Set when the Widevine CDM failed to download or verify at startup. Reported lazily, by
+// warnWidevineIfNeeded, rather than in a modal at launch: a blocking error box there held up the
+// whole window, so starting offline showed nothing but the error — and nothing would have played
+// offline anyway. Reported at most once a session.
+let widevineError = null;
+let widevineWarned = false;
+
+// Tell the user protected video will not play, the first time they open a service that needs
+// Widevine while it is missing. Only while online: offline, the view shows its offline page
+// instead (views.js), and the warning would be noise. Non-blocking, and offers the restart that fetches it again.
+async function warnWidevineIfNeeded(service) {
+  if (!widevineError || widevineWarned || !needsWidevine(service) || !net.isOnline()) return;
+  widevineWarned = true;
+  const r = await dialog.showMessageBox(uiParent(), {
+    type: 'warning',
+    message: 'Protected video may not play',
+    detail:
+      'The Widevine module could not be downloaded or verified when StreamHub started, so ' +
+      `${service.name} may refuse to play. Restarting the app downloads it again.\n\n` +
+      String(widevineError),
+    buttons: ['Restart now', 'Later'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (r.response === 0) {
+    // From an AppImage, app.relaunch() races the mount teardown (see relaunchAfterExit).
+    if (process.env.APPIMAGE) relaunchAfterExit(process.env.APPIMAGE);
+    else app.relaunch();
+    app.quit();
+  }
+}
+
 function switchService(serviceId) {
   const service = config.services.find((s) => s.id === serviceId);
   if (!service) return;
@@ -706,6 +739,7 @@ function switchService(serviceId) {
   persist();
   viewManager.show(service);
   broadcast();
+  warnWidevineIfNeeded(service);
 }
 
 // The panes currently tiled in the grid, in order, resolved to their service objects and
@@ -1221,7 +1255,7 @@ ipcMain.on('add-grid-pane', (_e, serviceId) => {
   gridPanes.push({ paneId: newPaneId(serviceId), serviceId });
   viewManager.showGrid(reconcileGrid());
   persist();
-  broadcast();
+  broadcast();  warnWidevineIfNeeded(config.services.find((s) => s.id === serviceId));
 });
 
 // Close one pane, identified by pane id so that closing the first of two Twitch tiles leaves the
@@ -2236,8 +2270,8 @@ app.whenReady().then(async () => {
   // before Widevine, the config and the service views — none of the profile may be touched.
   if (!gotInstanceLock) return;
   // Download + verify the Widevine CDM bundled by castLabs ECS before any playback.
-  // If it fails (offline, flaky network, castLabs outage) we must still open a window
-  // and tell the user, rather than silently never creating one.
+  // If it fails (offline, flaky network, castLabs outage) the window must still open; the
+  // user is told when they open a service that needs it (warnWidevineIfNeeded).
   try {
     await components.whenReady();
     // eslint-disable-next-line no-console
@@ -2245,12 +2279,8 @@ app.whenReady().then(async () => {
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error('[widevine] failed to initialize:', err);
-    dialog.showErrorBox(
-      'Playback component failed to load',
-      'The Widevine module could not be downloaded or verified, so protected video ' +
-        'may not play. Check your internet connection and restart the app.\n\n' +
-        String(err),
-    );
+    // No dialog here — see warnWidevineIfNeeded. The window still opens normally.
+    widevineError = err;
   }
   // `config` was read before ready (see the top of this file); the rest of the state comes from it.
   sidebarCollapsed = config.settings.sidebarCollapsed === true;
@@ -2317,6 +2347,8 @@ app.whenReady().then(async () => {
     const tiles = reconcileGrid();
     if (tiles.length) viewManager.showGrid(tiles);
     else gridMode = false;
+    const drmTile = tiles.find((t) => needsWidevine(t.service));
+    if (drmTile) warnWidevineIfNeeded(drmTile.service);
   }
 
   // Look for a new release in the background so the sidebar button can announce one instead

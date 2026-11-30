@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Shown in a service view whose page did not load (views.js, did-fail-load). Nothing here
+         loads from anywhere; the script only navigates the view back to the service. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self';"
+    />
+    <title>Offline</title>
+    <link rel="stylesheet" href="setup.css" />
+  </head>
+  <body>
+    <main class="card">
+      <div class="mark">
+        <span class="icon" id="icon">?</span>
+        <span class="mark-name" id="mark-name"></span>
+      </div>
+
+      <h1 id="title">You're offline</h1>
+      <p class="lede" id="lede"></p>
+
+      <button id="retry" type="button" class="primary">Try again</button>
+    </main>
+
+    <script src="offline.js"></script>
+  </body>
+</html>

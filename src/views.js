@@ -579,7 +579,19 @@ class ViewManager {
       // Where the service actually lives: wherever its address first landed, redirects and all —
       // Max's play.max.com lands on hbomax.com. That, and not a sign-in page visited later, is the
       // site whose icon the sidebar may show for it (see icons.js).
-      if (!view.__homeUrl) view.__homeUrl = url;
+      // Web addresses only: the offline page (below) is a file, and is no service's home.
+      if (!view.__homeUrl && /^https?:/.test(url)) view.__homeUrl = url;
+    });
+
+    // A site that does not load would otherwise leave the view blank white, with nothing to say
+    // why. Show our own page instead, which goes back to the address once the connection returns.
+    // ERR_ABORTED (-3) is not a failure: it is a navigation replaced by another, or one we stopped.
+    wc.on('did-fail-load', (_e, errorCode, _desc, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3 || view.__setupPage) return;
+      if (!/^https?:/.test(validatedURL || '')) return;
+      wc.loadFile(path.join(__dirname, 'ui', 'offline.html'), {
+        query: { name: service.name, color: service.color || '#5aa9c9', url: validatedURL },
+      });
     });
 
     // The Jellyfin shell runs inside the page, and a page throws where the main process cannot
