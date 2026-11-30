@@ -169,8 +169,9 @@ jobs:
             ./StreamHub.AppImage
             ```
 
-            Playback caps at ~720p on the DRM services (a Linux/Widevine limitation);
-            YouTube/Twitch and other non-DRM services can go higher.
+            DRM services are limited by software Widevine on Linux: Netflix reaches 1080p
+            (bitrate-capped), most others ~720p. YouTube/Twitch and other non-DRM services can
+            go higher.
 
             _(A signed Windows build is on the way, pending castLabs production VMP signing.)_
 

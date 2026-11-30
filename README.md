@@ -21,9 +21,11 @@ No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.App
 
 ## Know before you install
 
-- **Video caps at ~720p.** 1080p/4K needs hardware DRM (Widevine L1 + HDCP), which no Linux
-  browser has. Chrome and Firefox are capped the same way — it's a platform limit, not a bug.
-  Non-DRM services (YouTube, Twitch, Rumble) go higher via their own quality menus.
+- **DRM video tops out at 1080p, often 720p.** Linux browsers only have software Widevine
+  (L3); 4K and full-bitrate HD need hardware DRM (L1 + HDCP), which no Linux browser has. Each
+  service decides what L3 gets: Netflix serves 1080p AV1, at a capped bitrate (measured on v0.7.0);
+  most others stop around 720p. Chrome and Firefox get the same treatment — it's a platform limit,
+  not a bug. Non-DRM services (YouTube, Twitch, Rumble) go higher via their own quality menus.
 - **No offline downloads** — ECS has no persistent Widevine licenses on Linux.
 - Linux only.
 
@@ -114,7 +116,7 @@ From then on it is an ordinary service: its own session, its own login, grid pan
 - **HTTPS with a self-signed certificate will not load.** Chromium refuses it and StreamHub does
   not override that. Use plain `http` on your own network, or give the server a real certificate.
 - No DRM is involved here — this is your own server, so quality is whatever it serves and the
-  ~720p Widevine ceiling above does not apply.
+  Widevine limits above do not apply.
 
 ### Playing through mpv
 
@@ -206,7 +208,8 @@ On by default, off in Settings → Playback. Chromium ships with GPU video decod
 Linux, and this turns it on (`AcceleratedVideoDecodeLinuxGL` / VA-API). It applies to the
 services that play unprotected video — YouTube, Twitch, Jellyfin's browser player — where a 4K
 VP9 or AV1 stream decoded in software is otherwise a whole CPU core. Widevine services decode
-inside the CDM either way and are unaffected.
+inside the CDM, in software, either way and are unaffected (Netflix's 1080p AV1 costs about
+three quarters of one core).
 
 If a video ever comes out green, black or torn, that is the driver: turn the setting off and
 restart. It is a launch flag, so a change takes effect on the next start.
