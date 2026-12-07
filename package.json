@@ -51,10 +51,7 @@
         "AppImage"
       ],
       "category": "AudioVideo",
-      "icon": "assets/icon.png",
-      "executableArgs": [
-        "--no-sandbox"
-      ]
+      "icon": "assets/icon.png"
     },
     "appImage": {
       "artifactName": "${productName}.AppImage"

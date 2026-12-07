@@ -10,8 +10,11 @@ on:
       - 'v*'
   workflow_dispatch:
 
+# Read-only by default. Only the release job, which publishes, gets write access — the build job
+# runs every dependency's install scripts and has no business holding a token that can rewrite
+# the repository's releases.
 permissions:
-  contents: write # needed to create the release and upload assets
+  contents: read
 
 jobs:
   # One build per OS. Each produces its installer plus the electron-updater metadata the in-app
@@ -38,6 +41,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # full history + tags, so the changelog can diff against the last tag
+          persist-credentials: false # nothing here pushes; keep the token out of .git/config
 
       # node-version is the Node the *build* runs on. It is unrelated to the Node the actions
       # themselves run on, which is what their major versions pin.
@@ -65,7 +69,7 @@ jobs:
           python -m castlabs_evs.account -n reauth
 
       - name: Install dependencies (also downloads the castLabs Electron + Widevine binary)
-        run: npm install
+        run: npm ci # exactly the lockfile, which is what was reviewed and tested
 
       # The injected Jellyfin shell is one long template literal, and a stray backtick in it
       # breaks the app in a way only this check notices before users do. See build/check-shell.js.
@@ -102,10 +106,13 @@ jobs:
     needs: build
     if: always() && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload its assets
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the changelog diffs against the previous tag
+          persist-credentials: false
 
       # v8 errors on a download whose hash does not match the server's rather than warning, which is
       # what we want for something that goes straight out as a release asset.

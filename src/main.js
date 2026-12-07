@@ -1529,7 +1529,9 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
             language: s.language ? String(s.language) : '',
           }));
 
-        const started = await jellyfinPlayer.play(p.url, {
+        // The URL as parsed and checked above, not the string as sent: what mpv is given is then
+        // exactly what was vetted.
+        const started = await jellyfinPlayer.play(target.href, {
           startSeconds: Number.isFinite(startSeconds) ? startSeconds : 0,
           headers: p.headers,
           title: p.title,
@@ -2036,7 +2038,13 @@ function isNewerVersion(latest, current) {
 function canSelfUpdate() {
   if (!app.isPackaged) return false;
   if (process.platform === 'win32') return true;
-  return Boolean(process.env.APPIMAGE);
+  // APPIMAGE is only an environment variable, and the updater writes to whatever file it names.
+  // Believe it only when this process really is running out of a mounted AppImage.
+  const appImage = process.env.APPIMAGE;
+  const appDir = process.env.APPDIR;
+  return Boolean(
+    appImage && path.isAbsolute(appImage) && appDir && process.execPath.startsWith(appDir + path.sep)
+  );
 }
 
 function openDownloadPage(url) {
@@ -2300,6 +2308,14 @@ ipcMain.handle('check-for-updates', async () => {
 });
 
 // ---- App lifecycle ----
+// A site asking for a client certificate gets none. Electron's default is to hand over the first
+// certificate in the user's store without asking, which would identify them to any page that
+// thinks to request one.
+app.on('select-client-certificate', (event, _webContents, _url, _list, callback) => {
+  event.preventDefault();
+  callback();
+});
+
 app.whenReady().then(async () => {
   // A losing instance has already called app.quit() above. Should it get here first anyway, stop
   // before Widevine, the config and the service views — none of the profile may be touched.

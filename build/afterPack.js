@@ -37,10 +37,19 @@ exports.default = async function afterPack(context) {
     version: FuseVersion.V1,
     // resetAdHocDarwinSignature is macOS-only and moot for the platforms this ships.
     [FuseV1Options.EnableCookieEncryption]: true,
+    // The app never runs itself as plain Node, takes no Node flags from the environment, and is
+    // never debugged in a shipped build. Left on, each is a way for anything that can set an
+    // environment variable or a command-line flag to run its own code as StreamHub — with its
+    // logins and its Widevine CDM.
+    [FuseV1Options.RunAsNode]: false,
+    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+    [FuseV1Options.EnableNodeCliInspectArguments]: false,
+    // Only ever load the app from its asar, never from a loose app/ directory dropped beside it.
+    [FuseV1Options.OnlyLoadAppFromAsar]: true,
   });
 
   // eslint-disable-next-line no-console
-  console.log(`  • cookie encryption fuse enabled  file=${exe}`);
+  console.log(`  • fuses set (cookie encryption on; run-as-node, NODE_OPTIONS, inspect off; asar only)  file=${exe}`);
 
   const platform = context.electronPlatformName; // 'win32' | 'darwin' | 'linux'
 

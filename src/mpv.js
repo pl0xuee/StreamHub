@@ -67,10 +67,30 @@ const OBSERVED = [
 // The socket carries full control of the player, so it must not be world-writable. mpv creates
 // it with the process umask; the containing directory is what actually protects it, hence the
 // private subdirectory below.
+//
+// In the shared temp dir the name is per-user, and the directory is checked rather than trusted:
+// /tmp is everyone's, so another user could have made "streamhub" first — or a symlink by that
+// name — and mkdir with recursive: true would quietly accept it and put our socket and controller
+// script in a place they control.
 function socketDir() {
   const runtime = process.env.XDG_RUNTIME_DIR;
-  const base = runtime && path.isAbsolute(runtime) ? runtime : os.tmpdir();
-  return path.join(base, 'streamhub');
+  if (runtime && path.isAbsolute(runtime)) return path.join(runtime, 'streamhub');
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  return path.join(os.tmpdir(), uid === null ? 'streamhub' : `streamhub-${uid}`);
+}
+
+// Make the socket directory if it is missing, and refuse it unless it is a real directory that
+// belongs to this user and no one else can get into.
+function ensureSocketDir() {
+  const dir = socketDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) throw new Error(`${dir} is not a directory`);
+  if (typeof process.getuid === 'function') {
+    if (st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
+    if ((st.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
+  }
+  return dir;
 }
 
 // Resolve the mpv to run: the one packaged inside the app if it is there, otherwise whatever
@@ -112,8 +132,7 @@ function oscScriptPath() {
     return null; // not shipped (yet) — mpv's own controller it is
   }
   try {
-    const dir = socketDir();
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dir = ensureSocketDir();
     const dest = path.join(dir, 'streamhub-osc.lua');
     fs.copyFileSync(source, dest);
     return dest;
@@ -238,10 +257,9 @@ class Mpv extends EventEmitter {
     if (this.proc) throw new Error('mpv already started');
     this.stopping = false;
 
-    const dir = socketDir();
-    // 0o700: the socket inside is the player's full control surface, and the directory is what
-    // keeps other users off it.
-    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    // 0o700 and ours: the socket inside is the player's full control surface, and the directory
+    // is what keeps other users off it.
+    const dir = ensureSocketDir();
     // Before adding one of our own, clear out any left by an app instance that died.
     sweepOrphans();
     this.socketPath = path.join(dir, `mpv-${process.pid}-${Date.now()}.sock`);
