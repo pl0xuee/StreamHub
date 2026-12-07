@@ -1076,6 +1076,10 @@ function createWindow() {
     broadcast();
   });
   baseWindow.on('leave-full-screen', () => {
+    // Left by F11 or the compositor while a site was fullscreen: the site has to come out too, or
+    // its pane goes on covering a now-windowed window with the sidebar hidden. When the site's own
+    // exit caused this, the flag is already clear and this does nothing.
+    if (viewManager && viewManager.videoFullscreen) viewManager.dropFullscreen();
     layoutSettled();
     if (jellyfinPlayer) jellyfinPlayer.windowLeftFullscreen();
     broadcast();
@@ -1688,6 +1692,9 @@ ipcMain.on('remove-service', (_e, serviceId) => {
       else config.lastServiceId = null;
     }
   }
+  // If this was the pane a film was playing from, off screen, nothing above noticed: the player
+  // is told its owner is gone, so it stops and the resume point is reported.
+  syncPlayer();
   persist();
   broadcast();
 });
@@ -2090,7 +2097,9 @@ async function checkQuietly() {
     const latest = result && result.updateInfo && result.updateInfo.version;
     return latest && isNewerVersion(latest, APP_VERSION) ? latest : null;
   } catch {
-    return null; // a background check that cannot reach the network is not an error
+    // A background check that cannot reach the network is not an error — and not news either:
+    // undefined, unlike null ("nothing newer"), leaves an update already found standing.
+    return undefined;
   }
 }
 
@@ -2100,6 +2109,7 @@ const UPDATE_POLL_MS = 6 * 60 * 60 * 1000;
 
 async function pollForUpdate() {
   const latest = await checkQuietly();
+  if (latest === undefined) return; // could not ask; what we knew still stands
   if (latest === pendingUpdate) return; // nothing changed; don't churn the UI
   pendingUpdate = latest;
   broadcast();
@@ -2335,6 +2345,11 @@ app.whenReady().then(async () => {
   }
   // `config` was read before ready (see the top of this file); the rest of the state comes from it.
   sidebarCollapsed = config.settings.sidebarCollapsed === true;
+  // The sidebar starts collapsed if that is how it was left, so a docked page has to start at the
+  // rail's edge rather than the full sidebar's. Set before the window is made, which lays the
+  // first frame out — set after, pages booted at the wrong width, and some (jellyfin-web) measure
+  // only once.
+  if (sidebarCollapsed) dockInsetWidth = SIDEBAR_RAIL_WIDTH;
   gridMode = config.gridMode === true;
   gridPanes = Array.isArray(config.gridPanes) ? config.gridPanes.slice(0, MAX_GRID_PANES) : [];
   gridLayout = GRID_LAYOUTS.includes(config.gridLayout) ? config.gridLayout : 'auto';
@@ -2383,18 +2398,14 @@ app.whenReady().then(async () => {
     mpris.start();
   }
 
-  // The sidebar starts collapsed if that is how it was left, so a docked page has to start at the
-  // rail's edge rather than the full sidebar's. The renderer corrects this the moment it has
-  // rendered; this is only so the first frame is not laid out to the wrong width.
-  if (sidebarCollapsed) dockInsetWidth = SIDEBAR_RAIL_WIDTH;
-
   // Restore a grid that was open at last quit. Reconcile the saved panes against the current
   // list first (a service removed since could have fallen out); if nothing survives, drop back
   // to single view and let the sidebar open the last-watched service as usual.
+  // The arrangement is restored even with the grid off, so turning it on later tiles the way the
+  // picker says. And before tiling a restored grid, or it would lay out packed for a frame and
+  // then jump into the layout the user actually chose.
+  viewManager.setGridLayout(gridLayout);
   if (gridMode) {
-    // Set the arrangement before tiling, or the restored grid would lay out packed for a frame
-    // and then jump into the layout the user actually chose.
-    viewManager.setGridLayout(gridLayout);
     const tiles = reconcileGrid();
     if (tiles.length) viewManager.showGrid(tiles);
     else gridMode = false;
