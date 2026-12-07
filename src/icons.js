@@ -243,8 +243,12 @@ async function readCapped(res) {
   return Buffer.concat(chunks);
 }
 
-async function fetchImage(ses, url) {
+async function fetchImage(ses, url, pageUrl) {
   const res = await ses.fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  // The address was vetted, but a redirect can land somewhere it never would have passed — an
+  // icon URL on a public host bouncing to this machine or the router. Whatever came back from
+  // there is not read.
+  if (res.redirected && !fetchable(res.url, pageUrl)) return null;
   if (!res.ok) return null;
   const buf = await readCapped(res);
   if (!buf || !buf.length) return null;
@@ -297,7 +301,7 @@ async function learn(service, ses, pageUrl, homeUrl, urls) {
       .slice(0, MAX_CANDIDATES);
     let best = null;
     for (const url of candidates) {
-      const img = await fetchImage(ses, url).catch(() => null);
+      const img = await fetchImage(ses, url, pageUrl).catch(() => null);
       if (!img) continue;
       const { width, height } = img.getSize();
       const side = Math.min(width, height);

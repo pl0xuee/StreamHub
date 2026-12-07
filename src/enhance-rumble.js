@@ -552,13 +552,21 @@ function controllerJs(settings) {
     sync();
   }
 
+  // htmx swaps pieces of the page all the time — comments, recommendations, chat — not only on
+  // navigation. A full sync on each fired a synthetic resize at the player every time, which is
+  // work for nothing and can make it relayout mid-film. Only a route change, or the watch layout
+  // having come or gone with the swap, gets the full sync; anything else just rechecks live.
   function onHtmx() {
     const route = location.pathname + location.search;
     if (route !== lastRoute) {
       lastRoute = route;
       userExited = false;
+      sync();
+      return;
     }
-    sync();
+    const want = active && isWatchPage() && !userExited;
+    if (want !== root().classList.contains(CFG.rootClass)) sync();
+    else if (want) scheduleLiveSync();
   }
 
   // Clicking Rumble's own theater button or pressing T toggles our theater mode for the current
@@ -661,7 +669,6 @@ function controllerJs(settings) {
       if (peek) peek.remove();
       window.removeEventListener('popstate', onRouteChange);
       window.removeEventListener('blur', clearPeek);
-      document.removeEventListener('htmx:afterSwap', onHtmx);
       document.removeEventListener('htmx:afterSettle', onHtmx);
       document.removeEventListener('htmx:historyRestore', onHtmx);
       document.removeEventListener('fullscreenchange', syncFullscreen);
@@ -677,7 +684,6 @@ function controllerJs(settings) {
     userExited = false;
     window.addEventListener('popstate', onRouteChange);
     window.addEventListener('blur', clearPeek);
-    document.addEventListener('htmx:afterSwap', onHtmx);
     document.addEventListener('htmx:afterSettle', onHtmx);
     document.addEventListener('htmx:historyRestore', onHtmx);
     document.addEventListener('fullscreenchange', syncFullscreen);

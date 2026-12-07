@@ -336,7 +336,8 @@ class AdBlocker {
     });
     if (active === false) return;
     if (styles && styles.length > 0) {
-      event.sender.insertCSS(styles, { cssOrigin: 'user' });
+      // The page can be gone by the time this lands; that is not worth an unhandled rejection.
+      event.sender.insertCSS(styles, { cssOrigin: 'user' }).catch(() => {});
     }
     if (scripts && scripts.length > 0) {
       injectInto(event.senderFrame, scripts);
@@ -349,7 +350,11 @@ class AdBlocker {
     // Electron allows only one per event, so the blocker's only way off is to remove them
     // all. Nothing else in the app uses those two events; the Chrome client-hint rewrite
     // in views.js sits on onBeforeSendHeaders and is unaffected.
-    this.blocker.disableBlockingInSession(ses);
+    try {
+      this.blocker.disableBlockingInSession(ses);
+    } catch {
+      // A session torn down underneath us has nothing left to unhook.
+    }
     this.active.delete(ses);
     this.registerHandlers();
   }
