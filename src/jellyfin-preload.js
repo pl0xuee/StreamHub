@@ -66,6 +66,7 @@ if (isOurServer()) {
     setAudioTrack: (id) => call('setAudioTrack', { id }),
     setSubtitleTrack: (id) => call('setSubtitleTrack', { id }),
     getState: () => call('getState'),
+    setNext: (info) => call('setNext', info),
     onEvent: (fn) => {
       if (typeof fn !== 'function') return () => {};
       listeners.add(fn);

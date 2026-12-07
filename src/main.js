@@ -982,6 +982,15 @@ function createWindow() {
       .catch(() => {});
   });
 
+  // The controls' next-episode button. The page owns the queue, so it is the page that moves it on;
+  // this one is marked watched first, since skipping the credits is finishing it.
+  jellyfinPlayer.on('next', (current) => {
+    if (jellyfinApi && current && current.itemId) {
+      jellyfinApi.markPlayed(current.itemId).catch(() => {});
+    }
+    sendToJellyfin({ type: 'next' });
+  });
+
   jellyfinPlayer.on('finished', (reason, current) => {
     if (reason !== 'eof') return;
     sendToJellyfin({ type: 'ended' });
@@ -1591,6 +1600,12 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
       }
       case 'getState':
         return { ...jellyfinPlayer.state, active: jellyfinPlayer.isActive() };
+      // What the page's queue has after the item playing, for the controls' next-episode button.
+      // Shape-checked in the player; only a title and a flag cross over.
+      case 'setNext':
+        if (!jellyfinPlayer.isActive()) return null;
+        jellyfinPlayer.setNext(p && typeof p === 'object' ? p : null);
+        return null;
       default:
         return null;
     }

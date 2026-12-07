@@ -118,6 +118,40 @@ class Player extends EventEmitter {
     // settles it; false on Wayland, where mpv gets a window of its own instead.
     this.embedded = null;
     this.wid = 0;
+    // What comes after the item that is playing, as the Jellyfin page sees its queue:
+    // { title, autoplay } or null. Shown by the controls as the next-episode button and card.
+    this.next = null;
+    // Until when a stop keeps mpv's own window (Wayland) alive and idle rather than closing it,
+    // because the next episode is on its way into it. See holdOpen().
+    this.holdUntil = 0;
+    this.holdTimer = null;
+  }
+
+  // What the controls should offer as the next episode. Passed through to mpv as user-data, which
+  // the controls script reads; an empty map is "nothing next".
+  setNext(info) {
+    const title = info && typeof info.title === 'string' ? info.title.trim().slice(0, 300) : '';
+    this.next = title ? { title, autoplay: info.autoplay === true } : null;
+    if (this.mpv) {
+      this.mpv.setProperty('user-data/streamhub/next', this.next || {}).catch(() => {});
+    }
+  }
+
+  // The next episode is about to be loaded: keep mpv up through the stop that comes first.
+  //
+  // Embedded, mpv is always kept idle between items and this changes nothing. In a window of its
+  // own (Wayland) a stop closes that window, so moving to the next episode closed the player and
+  // opened a new one a moment later. Held, the same window goes black for the second it takes the
+  // page to ask for the next file and then plays it. If that never comes — the page decided
+  // otherwise, or the server failed — the window is closed once the hold runs out.
+  holdOpen(ms = 15000) {
+    this.holdUntil = Date.now() + ms;
+  }
+
+  releaseHold() {
+    this.holdUntil = 0;
+    if (this.holdTimer) clearTimeout(this.holdTimer);
+    this.holdTimer = null;
   }
 
   /**
@@ -555,6 +589,10 @@ class Player extends EventEmitter {
     this.playGen = (this.playGen || 0) + 1;
     const gen = this.playGen;
     const host = this.ensureHost();
+    // The hold did its job: this is the item it was kept open for. And whatever was next after
+    // the last item is not what is next after this one; the page says again once this one plays.
+    this.releaseHold();
+    this.next = null;
 
     // Can the video go inside the app at all? Settled once, on the first play.
     //
@@ -645,6 +683,7 @@ class Player extends EventEmitter {
     // And how Jellyfin numbers the rest. See trackIdForStreamIndex.
     this.streamLayout = Array.isArray(streams) ? streams : [];
     if (title) await this.mpv.setProperty('force-media-title', title).catch(() => {});
+    await this.mpv.setProperty('user-data/streamhub/next', {}).catch(() => {});
 
     // If the file will not open, put the window away again.
     //
@@ -828,6 +867,9 @@ class Player extends EventEmitter {
           this.emit('error', new Error('mpv could not play this item'));
         }
         this.endReason = reason;
+        // Played to the end with an episode queued to follow it: the page is about to ask for that
+        // one, so keep the window it will play in.
+        if (reason === 'eof' && this.next && this.next.autoplay) this.holdOpen();
         this.stop().catch(() => {});
       }
     });
@@ -846,7 +888,17 @@ class Player extends EventEmitter {
     // else. Stopping leaves mpv running and idle, so the next episode starts without paying to
     // spawn it again.
     this.mpv.on('client-message', (name) => {
+      // The controls' next-episode button, or N. Which episode that is lives in the page's queue,
+      // so the request goes there (main forwards it); the window is kept for the stop it causes.
+      if (name === 'streamhub-next') {
+        if (!this.current || !this.next) return;
+        this.holdOpen();
+        this.emit('next', this.current);
+        return;
+      }
       if (name !== 'streamhub-escape') return;
+      // Leaving: nothing is coming next, so nothing to hold the window open for.
+      this.releaseHold();
       if (
         this.embedded &&
         this.baseWindow &&
@@ -901,7 +953,8 @@ class Player extends EventEmitter {
   // report; the old process is cut loose before it exits, so its 'exit' cannot reach a newer mpv
   // that a quick next play may already have started.
   async stop() {
-    if (this.mpv && this.embedded === false) {
+    if (this.mpv && this.embedded === false && Date.now() >= this.holdUntil) {
+      this.releaseHold();
       const mpv = this.mpv;
       this.mpv = null;
       this.teardown();
@@ -912,6 +965,15 @@ class Player extends EventEmitter {
     }
     if (this.mpv) await this.mpv.stopPlayback();
     this.teardown();
+    // Held open for a next episode (see holdOpen). Close it after all if that never arrives.
+    if (this.mpv && this.embedded === false && this.holdUntil && !this.holdTimer) {
+      this.holdTimer = setTimeout(() => {
+        this.holdTimer = null;
+        if (this.current || !this.mpv) return;
+        this.holdUntil = 0;
+        this.stop().catch(() => {});
+      }, Math.max(0, this.holdUntil - Date.now()) + 100);
+    }
   }
 
   teardown() {
@@ -957,6 +1019,8 @@ class Player extends EventEmitter {
   // answers by dying outright with "BadWindow". That is the whole of why turning mpv playback off
   // and back on left Jellyfin unable to play anything until the app was restarted.
   async destroy() {
+    this.releaseHold();
+    this.next = null;
     // Say playback has ended now, while what was playing and how far it got are still here to be
     // reported. Left to mpv's exit, it came after the app had already let go of this player, and
     // closing the window mid-film lost the resume point.

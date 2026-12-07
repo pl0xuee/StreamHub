@@ -318,11 +318,78 @@ function jellyfinShellJs(options) {
     // currentTime() *after* the stop to decide the resume point, and a zeroed mirror there would
     // report every stopped item as watched from the beginning.
     function endSession() {
+      state.stopping = false;
       if (!state.started) return;
       state.started = false;
       state.paused = true;
       state.src = null;
       emit('stopped');
+    }
+
+    // ---- the next episode ---------------------------------------------------------------
+    //
+    // mpv's controls offer a next-episode button, but the queue is jellyfin-web's: it builds it
+    // when an episode is played (the rest of the season after it) and it is what plays next when a
+    // film runs out. So the controls are told what that queue has next, and the button comes back
+    // here as a 'next' event that moves the same queue on. One queue, whichever way it advances.
+    //
+    // NOTE: no backticks in here, and no dollar-brace — this is inside a template literal.
+    let nextGen = 0;
+
+    function episodeName(item) {
+      const name = typeof item.Name === 'string' ? item.Name : '';
+      if (item.Type !== 'Episode') return name;
+      const season = num(item.ParentIndexNumber);
+      const episode = num(item.IndexNumber);
+      let tag = '';
+      if (season !== null && episode !== null) tag = 'S' + season + ':E' + episode;
+      else if (episode !== null) tag = 'E' + episode;
+      return tag && name ? tag + '  ·  ' + name : tag || name;
+    }
+
+    function queuedNext() {
+      const pm = playbackManager;
+      if (!pm) return null;
+      let info = null;
+      if (typeof pm.getNextItem === 'function') info = pm.getNextItem();
+      else if (pm._playQueueManager && typeof pm._playQueueManager.getNextItemInfo === 'function') {
+        info = pm._playQueueManager.getNextItemInfo();
+      }
+      const item = info && info.item;
+      if (!item) return null;
+      // A film followed by a song is not a next episode, and our player would not play it anyway.
+      if (item.MediaType && String(item.MediaType).toLowerCase() !== 'video') return null;
+      return item;
+    }
+
+    // Whether jellyfin-web will go on to the next item by itself when this one ends. It checks the
+    // user's "play next episode automatically" setting at that point, so the countdown asks the same.
+    function autoplayOn() {
+      const api = window.ApiClient;
+      if (!api || typeof api.getCurrentUser !== 'function') return Promise.resolve(false);
+      return Promise.resolve(api.getCurrentUser()).then(function (user) {
+        return Boolean(user && user.Configuration && user.Configuration.EnableNextEpisodeAutoPlay);
+      }, function () {
+        return false;
+      });
+    }
+
+    function announceNext() {
+      const gen = ++nextGen;
+      let item = null;
+      safely(function () {
+        item = queuedNext();
+      });
+      const title = item ? episodeName(item) : '';
+      if (!title) {
+        call('setNext', null);
+        return;
+      }
+      autoplayOn().then(function (autoplay) {
+        // Another item may have started while the user was being looked up.
+        if (gen !== nextGen || !state.started) return;
+        call('setNext', { title: title, autoplay: autoplay });
+      });
     }
 
     // ---- the player plugin --------------------------------------------------------------
@@ -571,6 +638,8 @@ function jellyfinShellJs(options) {
       play: function (options) {
         const stream = resolveStream(options);
         if (!stream) return Promise.reject(new Error('No playable URL in play options'));
+        nextGen += 1; // whatever was being worked out as next belonged to the item before
+        state.stopping = false;
         state.src = stream.url;
         state.positionMs = (stream.startPositionTicks || 0) / config.ticksPerSecond * 1000;
         state.durationMs = 0;
@@ -582,6 +651,11 @@ function jellyfinShellJs(options) {
       // with this item. There is nothing of ours to tear down — the bridge belongs to the
       // document — so it only decides whether the stop is final.
       stop: function (destroyPlayer) {
+        // jellyfin-web stopping us itself — changing to the next item, or its own stop. The
+        // 'stopped' the bridge sends back for this is that stop arriving, not the user leaving,
+        // and must not be answered with another stop through the playback manager: when this is
+        // the queue moving on, that second stop is what would cancel the next item.
+        state.stopping = true;
         return call('stop').then(function () {
           endSession();
           if (destroyPlayer) player.destroy();
@@ -769,6 +843,7 @@ function jellyfinShellJs(options) {
               if (!state.started) {
                 state.started = true;
                 emit('playing');
+                announceNext();
               } else {
                 emit('unpause');
               }
@@ -783,13 +858,22 @@ function jellyfinShellJs(options) {
             // through the playback manager, which is what tells it not to go on to the next item.
             // Sent as a bare 'stopped', leaving a film started the next episode.
             case 'stopped':
-              if (event.ended === false && state.started && playbackManager &&
+              if (event.ended === false && state.started && !state.stopping && playbackManager &&
                   typeof playbackManager.stop === 'function') {
                 Promise.resolve(playbackManager.stop(player)).catch(function () {
                   endSession();
                 });
               } else {
                 endSession();
+              }
+              break;
+            // The controls' next-episode button. Moved on the way jellyfin-web moves on by itself,
+            // so the server, the queue and the now-playing bar all follow.
+            case 'next':
+              if (state.started && playbackManager && typeof playbackManager.nextTrack === 'function') {
+                safely(function () {
+                  playbackManager.nextTrack(player);
+                });
               }
               break;
             // No 'stopped' alongside this one: jellyfin-web's error handling tears the session

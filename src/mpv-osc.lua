@@ -167,7 +167,17 @@ local SKIP = 10
 -- first — the languages still say what they are — then the volume slider, whose button remains,
 -- then the playlist and chapter steps, then the ten-second skips, and the clocks last, because a
 -- film with no way to tell where you are in it is the one thing a narrow window should not cost.
-local FIT_ORDER = { 'labels', 'volume', 'playlist', 'chapters', 'skip', 'clocks' }
+local FIT_ORDER = { 'labels', 'next_label', 'volume', 'playlist', 'chapters', 'skip', 'clocks' }
+
+-- The next-episode button. Which episode that is comes from the app, not from mpv: StreamHub hands
+-- mpv one file at a time, and the queue it is part of lives in the Jellyfin page. The app puts it
+-- in user-data/streamhub/next as { title = 'S1:E5 · Name', autoplay = true|false }, and the button
+-- only says where it goes. Pressing it asks the app, which asks the page to move the queue on.
+local NEXT_PROP = 'user-data/streamhub/next'
+local NEXT_LABEL = 'Next episode'
+-- How long before the end the bar comes back on its own to say the next episode is about to start.
+-- Without it a film runs out and the next one begins with nothing on screen having said so.
+local NEXT_WARN = 30
 
 -- Language codes as the pills show them. Files and Jellyfin both carry ISO 639-2 ("eng", "jpn"),
 -- which is three letters where two say it as well and are what a person reads as a language.
@@ -466,6 +476,7 @@ local menu_box = nil -- and an open menu's, which is glass the pointer can be on
 local flash = nil
 local flash_overlay = nil
 local file_ready = false -- no answering a pause that was only the file being opened
+local card_dismissed = false -- "Watch credits" was pressed on the up-next card for this file
 
 -- The position to draw: where the file is, unless a seek is still on its way somewhere, in which
 -- case it is where that seek was aimed. The latch drops the moment the file gets near enough —
@@ -521,6 +532,40 @@ end
 local function toast(text)
   toast_text = ass_escape(text)
   toast_until = mp.get_time() + TOAST_FOR
+end
+
+-- What the app says comes after this file, or nil when nothing does.
+local function next_episode()
+  local n = mp.get_property_native(NEXT_PROP)
+  if type(n) ~= 'table' or type(n.title) ~= 'string' or n.title == '' then return nil end
+  return n
+end
+
+-- Seconds until the next episode starts on its own, when it is going to and that is close enough
+-- to say so. nil otherwise: no next episode, autoplay off, or not near the end yet.
+local function next_countdown()
+  local n = next_episode()
+  if not n or n.autoplay ~= true then return nil end
+  if not file_ready or mp.get_property_bool('idle-active') then return nil end
+  local duration = mp.get_property_number('duration') or 0
+  local pos = mp.get_property_number('time-pos')
+  if duration <= 0 or not pos then return nil end
+  local left = duration - pos
+  if left < 0 or left > NEXT_WARN then return nil end
+  return left
+end
+
+-- The up-next card is due: the countdown is running and nobody has waved it away.
+local function card_due()
+  return not card_dismissed and next_countdown() ~= nil
+end
+
+local function play_next()
+  if not next_episode() then
+    toast('No next episode')
+    return
+  end
+  mp.commandv('script-message', 'streamhub-next')
 end
 
 -- Opening and closing a track menu.
@@ -726,6 +771,8 @@ local function layout()
   L.full = mp.get_property_bool('fullscreen')
   L.chapters = mp.get_property_native('chapter-list') or {}
   L.playlist = mp.get_property_number('playlist-count') or 0
+  L.next = (not L.idle) and next_episode() or nil
+  L.next_tags = string.format('\\fn%s\\fs%.1f\\b1', FONT_DISPLAY, u(D.fs_value))
   L.audio = track_state('audio')
   L.sub = track_state('sub')
   L.buffering = mp.get_property_bool('paused-for-cache')
@@ -827,6 +874,16 @@ local function layout()
       space(D.gap)
       put({ kind = 'button', id = 'pl-next', w = u(D.btn) })
     end
+    -- After the transport and set apart from it: it leaves this film rather than moving in it.
+    -- Worded while there is room, because a bare skip glyph does not say "episode".
+    if L.next then
+      space(D.group)
+      local w = u(D.btn)
+      if feats.next_label then
+        w = w + text_width(NEXT_LABEL, L.next_tags, W, H) + u(D.pill_pad)
+      end
+      put({ kind = 'button', id = 'ep-next', w = w })
+    end
 
     space(D.group)
     put({ kind = 'button', id = 'mute', w = u(D.btn) })
@@ -873,7 +930,7 @@ local function layout()
   -- buttons on every film is a row that looks broken.
   local feats = {
     playlist = L.playlist >= 2, chapters = #L.chapters > 0,
-    skip = true, labels = true, volume = true, clocks = true,
+    skip = true, labels = true, volume = true, clocks = true, next_label = true,
   }
   local items, slack = build(feats)
   for _, giving_up in ipairs(FIT_ORDER) do
@@ -1045,8 +1102,42 @@ local function layout()
     end
   end
 
+  -- The up-next card, floating over the bottom right of the picture for the last half-minute, the
+  -- way streaming services put it over the credits: what is next, how long until it starts by
+  -- itself, and a button for each answer to that. Not while a track menu is open — that is the
+  -- user doing something else, and the two would stand on top of each other.
+  L.card = nil
+  local left = (not menu and L.next) and not card_dismissed and next_countdown() or nil
+  if left then
+    local pad, gap = u(16), u(10)
+    local btn_h = u(D.btn)
+    local cw = math.min(u(340), L.inner_w)
+    local head_tags = string.format('\\fn%s\\fs%.1f\\fsp%.2f%s', FONT_DISPLAY, u(D.fs_label),
+      u(D.fs_label) * 0.12, colour_tags(DIM))
+    local name_tags = string.format('\\fn%s\\fs%.1f\\b1%s', FONT_DISPLAY, u(17), colour_tags(TEXT))
+    local head_h, name_h = u(D.fs_label) * 1.3, u(17) * 1.3
+    local ch = pad + head_h + u(4) + name_h + gap + btn_h + pad
+    local cx = L.inner_x + L.inner_w - cw
+    local cy = L.seam_y - u(D.chip_lift) - u(D.chip_h) - u(10) - ch
+    local bw = (cw - 2 * pad - gap) / 2
+    local by = cy + ch - pad - btn_h
+    L.card = {
+      x = cx, y = cy, w = cw, h = ch, pad = pad,
+      head = string.format('UP NEXT  ·  %ds', math.ceil(left)),
+      head_tags = head_tags, head_y = cy + pad,
+      name = ellipsize(ass_escape(L.next.title), name_tags, cw - 2 * pad, W, H),
+      name_tags = name_tags, name_y = cy + pad + head_h + u(4),
+      dismiss = { id = 'card-dismiss', x = cx + pad, y = by, w = bw, h = btn_h, live = true },
+      go = { id = 'card-next', x = cx + pad + bw + gap, y = by, w = bw, h = btn_h, live = true },
+    }
+    regions[#regions + 1] = L.card.dismiss
+    regions[#regions + 1] = L.card.go
+  end
+
   slab = L.bar
-  menu_box = L.menu
+  -- The card is glass the pointer can be on, the same as a menu: no dragging the window from it,
+  -- and no double-click on it read as one on the picture.
+  menu_box = L.menu or L.card
   return L
 end
 
@@ -1636,6 +1727,20 @@ local function draw(L)
         icon_button(out, it, s, function(x, y, k) return glyph_playlist(x, y, k, -1) end, {})
       elseif it.id == 'pl-next' then
         icon_button(out, it, s, function(x, y, k) return glyph_playlist(x, y, k, 1) end, {})
+      elseif it.id == 'ep-next' then
+        -- A capsule rather than a disc under the pointer, because it can carry its words.
+        local on = hovered(it)
+        if on then
+          out[#out + 1] = shape(fill(STEEL, ALPHA_STEEL_WASH), rrect(it.x, it.y, it.w, it.h, it.h / 2))
+        end
+        local colour = on and STEEL_HOT or TEXT
+        local box = D.icon * s
+        local ox, oy = it.x + (D.btn * s - box) / 2, it.y + (it.h - box) / 2
+        out[#out + 1] = shape(fill(colour, OPAQUE), glyph_playlist(ox, oy, s, 1))
+        if it.w > D.btn * s + 1 then
+          out[#out + 1] = label(it.x + D.btn * s - 2 * s, it.y + it.h / 2, 4,
+            L.next_tags .. colour_tags(colour), NEXT_LABEL)
+        end
       elseif it.id == 'mute' then
         icon_button(out, it, s, L.muted and glyph_muted or glyph_volume,
           { colour = L.muted and DIM_2 or TEXT })
@@ -1669,6 +1774,53 @@ local function draw(L)
   elseif toast_text and mp.get_time() < toast_until then
     chip(out, L, L.inner_x + L.inner_w * 0.5, toast_text,
       string.format('\\fn%s\\fs%.1f%s', FONT_DISPLAY, L.s * D.fs_chip, colour_tags(TEXT)))
+  elseif L.next then
+    -- Over the next-episode button while it is aimed at: which episode it goes to.
+    local button = nil
+    for _, it in ipairs(L.items) do
+      if it.id == 'ep-next' then button = it end
+    end
+    local text = nil
+    if button and hovered(button) then
+      text = 'Next  ·  ' .. ass_escape(L.next.title)
+    end
+    if text then
+      local cx = button and (button.x + button.w / 2) or (L.inner_x + L.inner_w * 0.5)
+      chip(out, L, cx, ellipsize(text, L.chip_tags, L.inner_w * 0.7, L.W, L.H), L.chip_tags)
+    end
+  end
+
+  if L.card then
+    local c = L.card
+    glass(out, c.x, c.y, c.w, c.h, D.radius_lg * s, s, 0.9)
+    out[#out + 1] = label(c.x + c.pad, c.head_y, 7, c.head_tags, c.head)
+    out[#out + 1] = label(c.x + c.pad, c.name_y, 7, c.name_tags, c.name)
+    -- Watch credits: quiet, a hairline capsule that fills in under the pointer.
+    local d = c.dismiss
+    local on = hovered(d)
+    out[#out + 1] = shape(
+      fill(on and STEEL or WHITE, on and ALPHA_STEEL_WASH or A(0.06))
+        .. hairline(1, WHITE, ALPHA_EDGE_STRONG),
+      rrect(d.x, d.y, d.w, d.h, d.h / 2)
+    )
+    out[#out + 1] = label(d.x + d.w / 2, d.y + d.h / 2, 5,
+      L.next_tags .. colour_tags(on and STEEL_HOT or TEXT), 'Watch credits')
+    -- Next episode: lit, like the play button, because it is the one the card is for.
+    local g = c.go
+    on = hovered(g)
+    if on then
+      out[#out + 1] = shape(
+        fill(STEEL, A(0.55)) .. string.format('\\blur%.1f', 7 * s),
+        rrect(g.x - s, g.y - s, g.w + 2 * s, g.h + 2 * s, g.h / 2 + s)
+      )
+    end
+    out[#out + 1] = shape(fill(on and WHITE or STEEL_HOT, OPAQUE), rrect(g.x, g.y, g.w, g.h, g.h / 2))
+    local box = D.icon * s
+    local tw = text_width(NEXT_LABEL, L.next_tags, L.W, L.H)
+    local gx = g.x + (g.w - box - 6 * s - tw) / 2
+    out[#out + 1] = shape(fill(WINDOW_INK, OPAQUE), glyph_playlist(gx, g.y + (g.h - box) / 2, s, 1))
+    out[#out + 1] = label(gx + box + 6 * s, g.y + g.h / 2, 4,
+      L.next_tags .. colour_tags(WINDOW_INK), NEXT_LABEL)
   end
 
   -- Last, and so over everything: a menu stands in front of the bar it was opened from.
@@ -1699,6 +1851,8 @@ local function should_stay()
   -- plays, and the bar would never leave it.
   if not file_ready then return true end
   if toast_text and mp.get_time() < toast_until then return true end
+  -- The countdown to the next episode is only any use on screen.
+  if card_due() then return true end
   return false
 end
 
@@ -1817,6 +1971,11 @@ local function wake()
 end
 
 local tick = guard(function()
+  -- Come back up for the last half-minute when the next episode is about to start on its own.
+  if (not shown or vis_target == 0) and card_due() then
+    wake()
+    return
+  end
   if shown and vis_target > 0 and not should_stay() and mp.get_time() - last_input > HIDE_AFTER then
     hide()
     return
@@ -1917,6 +2076,10 @@ local function activate(id)
     else
       mp.commandv('add', 'sub-delay', value)
     end
+  elseif id == 'ep-next' or id == 'card-next' then
+    play_next()
+  elseif id == 'card-dismiss' then
+    card_dismissed = true
   elseif id == 'fullscreen' then
     -- Embedded, mpv cannot take the screen for itself — the window it draws into is not its own.
     -- Flipping the property is still the whole job: StreamHub observes it and puts *its* window
@@ -2054,7 +2217,7 @@ mp.observe_property('mouse-pos', 'native', on_mouse)
 -- gone: these are all things the user just did, or things they are waiting to see.
 for _, name in ipairs({
   'mute', 'volume', 'track-list', 'aid', 'sid', 'fullscreen',
-  'playlist-count', 'paused-for-cache',
+  'playlist-count', 'paused-for-cache', NEXT_PROP,
 }) do
   mp.observe_property(name, 'native', guard(function()
     if shown then render() else wake() end
@@ -2123,6 +2286,7 @@ end))
 -- here and holding it would show the new film starting somewhere it is not.
 mp.register_event('file-loaded', guard(function()
   seek_target = nil
+  card_dismissed = false
   file_ready = true
   last_pause = mp.get_property_bool('pause')
   -- A different file has different tracks, so a list of the last one's is no longer a list of
@@ -2145,6 +2309,9 @@ mp.register_event('shutdown', guard(function()
 end))
 
 mp.add_forced_key_binding('MBTN_LEFT', 'streamhub-osc-click', on_click, { complex = true })
+
+-- N for the next episode, as most players with a queue have it.
+mp.add_key_binding('N', 'streamhub-next-episode', guard(play_next))
 
 -- Double-click. mpv makes one out of any two presses close together, whatever they landed on, and
 -- its default binding for it is fullscreen — so two quick presses of a skip button, or of the
