@@ -125,6 +125,13 @@ class Player extends EventEmitter {
     // because the next episode is on its way into it. See holdOpen().
     this.holdUntil = 0;
     this.holdTimer = null;
+    // Until when a next-episode request is on its way to the page. One press is one request: a
+    // double-click or a second N before the page has acted would otherwise start the next item
+    // twice. Time-bound, so a request the page turned down does not leave the button dead.
+    this.advancingUntil = 0;
+    // Skipped from the credits: the item counts as finished, so the position reported for it is
+    // pinned to its end rather than following mpv to wherever the skip happened.
+    this.finishedEarly = false;
   }
 
   // What the controls should offer as the next episode. Passed through to mpv as user-data, which
@@ -593,6 +600,8 @@ class Player extends EventEmitter {
     // the last item is not what is next after this one; the page says again once this one plays.
     this.releaseHold();
     this.next = null;
+    this.advancingUntil = 0;
+    this.finishedEarly = false;
 
     // Can the video go inside the app at all? Settled once, on the first play.
     //
@@ -830,7 +839,7 @@ class Player extends EventEmitter {
 
     this.mpv.on('property', (name, value) => {
       if (name === 'time-pos' && typeof value === 'number') {
-        this.state.positionSeconds = value;
+        if (!this.finishedEarly) this.state.positionSeconds = value;
       } else if (name === 'duration' && typeof value === 'number') {
         this.state.durationSeconds = value;
       } else if (name === 'pause') {
@@ -891,9 +900,20 @@ class Player extends EventEmitter {
       // The controls' next-episode button, or N. Which episode that is lives in the page's queue,
       // so the request goes there (main forwards it); the window is kept for the stop it causes.
       if (name === 'streamhub-next') {
-        if (!this.current || !this.next) return;
+        if (!this.current || !this.next || Date.now() < this.advancingUntil) return;
+        this.advancingUntil = Date.now() + 5000;
+        // Past three quarters of the way through, skipping is skipping the credits: the episode is
+        // done, and both stop reports (ours and the page's) say so by reporting its end. Earlier
+        // than that it is skipping an episode, and its real position is kept as the resume point —
+        // marking it watched there left it both ticked off and in Continue Watching.
+        const { positionSeconds: pos, durationSeconds: dur } = this.state;
+        const completed = dur > 0 && pos / dur >= 0.75;
+        if (completed) {
+          this.finishedEarly = true;
+          this.state.positionSeconds = dur;
+        }
         this.holdOpen();
-        this.emit('next', this.current);
+        this.emit('next', this.current, completed);
         return;
       }
       if (name !== 'streamhub-escape') return;

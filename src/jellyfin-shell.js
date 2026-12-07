@@ -296,6 +296,8 @@ function jellyfinShellJs(options) {
       volume: 100,
       muted: false,
       src: null,
+      stopping: false,
+      advancing: false,
     };
 
     // Take whatever a bridge event or getState() happened to include. Both speak seconds; both
@@ -317,8 +319,16 @@ function jellyfinShellJs(options) {
     // jellyfin-web calling stop(). The position is deliberately left standing: jellyfin-web reads
     // currentTime() *after* the stop to decide the resume point, and a zeroed mirror there would
     // report every stopped item as watched from the beginning.
+    // The next-episode request is over: the next item has been asked to play, or nothing came of it.
+    function endAdvance() {
+      state.advancing = false;
+      if (advanceTimer) clearTimeout(advanceTimer);
+      advanceTimer = null;
+    }
+
     function endSession() {
       state.stopping = false;
+      endAdvance();
       if (!state.started) return;
       state.started = false;
       state.paused = true;
@@ -335,6 +345,8 @@ function jellyfinShellJs(options) {
     //
     // NOTE: no backticks in here, and no dollar-brace — this is inside a template literal.
     let nextGen = 0;
+    let announcePending = false; // play() has resolved; say what is next once 'playing' is in
+    let advanceTimer = null;
 
     function episodeName(item) {
       const name = typeof item.Name === 'string' ? item.Name : '';
@@ -385,6 +397,7 @@ function jellyfinShellJs(options) {
         call('setNext', null);
         return;
       }
+      announcePending = false;
       autoplayOn().then(function (autoplay) {
         // Another item may have started while the user was being looked up.
         if (gen !== nextGen || !state.started) return;
@@ -640,11 +653,25 @@ function jellyfinShellJs(options) {
         if (!stream) return Promise.reject(new Error('No playable URL in play options'));
         nextGen += 1; // whatever was being worked out as next belonged to the item before
         state.stopping = false;
+        endAdvance(); // the change-over this was waiting for has come
         state.src = stream.url;
         state.positionMs = (stream.startPositionTicks || 0) / config.ticksPerSecond * 1000;
         state.durationMs = 0;
         state.paused = false;
-        return call('play', stream);
+        const gen = nextGen;
+        // What is next is read from jellyfin-web's queue, and jellyfin-web only moves its queue on
+        // to this item once this promise has resolved. Asked any sooner, the queue still pointed
+        // at the previous episode: the button named the one now playing, and on the last episode it
+        // offered one that did not exist. So: after this resolves, and after the page's own handler
+        // for it has run, which the zero-delay timeout guarantees.
+        return call('play', stream).then(function (result) {
+          setTimeout(function () {
+            if (gen !== nextGen) return;
+            if (state.started) announceNext();
+            else announcePending = true; // 'playing' has not arrived yet; it announces instead
+          }, 0);
+          return result;
+        });
       },
 
       // destroyPlayer is jellyfin-web saying it is finished with this player entirely, not just
@@ -830,6 +857,10 @@ function jellyfinShellJs(options) {
       safely(function () {
         bridge.onEvent(function (event) {
           if (!event || typeof event !== 'object') return;
+          // Main speaks to every Jellyfin pane, and only one of them started this playback. A pane
+          // with nothing of its own playing must not answer — a stop from it, or its idea of what
+          // is next, would land on the other pane's film.
+          if (!state.src && !state.started) return;
           absorb(event);
           switch (event.type) {
             case 'timeupdate':
@@ -843,7 +874,7 @@ function jellyfinShellJs(options) {
               if (!state.started) {
                 state.started = true;
                 emit('playing');
-                announceNext();
+                if (announcePending) announceNext();
               } else {
                 emit('unpause');
               }
@@ -858,6 +889,11 @@ function jellyfinShellJs(options) {
             // through the playback manager, which is what tells it not to go on to the next item.
             // Sent as a bare 'stopped', leaving a film started the next episode.
             case 'stopped':
+              // Moving on to the next episode: jellyfin-web stops this item itself as it changes
+              // over, and ends the session then. Ending it here as well — the film reaching its end
+              // in the meantime — had jellyfin-web's own end-of-item handler start the next one a
+              // second time.
+              if (state.advancing) break;
               if (event.ended === false && state.started && !state.stopping && playbackManager &&
                   typeof playbackManager.stop === 'function') {
                 Promise.resolve(playbackManager.stop(player)).catch(function () {
@@ -870,11 +906,15 @@ function jellyfinShellJs(options) {
             // The controls' next-episode button. Moved on the way jellyfin-web moves on by itself,
             // so the server, the queue and the now-playing bar all follow.
             case 'next':
-              if (state.started && playbackManager && typeof playbackManager.nextTrack === 'function') {
-                safely(function () {
-                  playbackManager.nextTrack(player);
-                });
-              }
+              if (state.advancing || !state.started || !playbackManager ||
+                  typeof playbackManager.nextTrack !== 'function') break;
+              if (!queuedNext()) break;
+              state.advancing = true;
+              // If the change-over never comes, stop waiting for it and behave normally again.
+              advanceTimer = setTimeout(endAdvance, 20000);
+              safely(function () {
+                playbackManager.nextTrack(player);
+              });
               break;
             // No 'stopped' alongside this one: jellyfin-web's error handling tears the session
             // down itself, and a second teardown behind it reports the item stopped twice.

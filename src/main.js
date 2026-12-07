@@ -982,13 +982,16 @@ function createWindow() {
       .catch(() => {});
   });
 
-  // The controls' next-episode button. The page owns the queue, so it is the page that moves it on;
-  // this one is marked watched first, since skipping the credits is finishing it.
-  jellyfinPlayer.on('next', (current) => {
-    if (jellyfinApi && current && current.itemId) {
+  // The controls' next-episode button. The page owns the queue, so it is the page that moves it on.
+  // Skipped from the credits, this one is marked watched first — that is finishing it. Skipped
+  // earlier, it keeps its real resume point.
+  jellyfinPlayer.on('next', (current, completed) => {
+    if (completed && jellyfinApi && current && current.itemId) {
       jellyfinApi.markPlayed(current.itemId).catch(() => {});
     }
-    sendToJellyfin({ type: 'next' });
+    // The position rides along so the page's own stop report agrees with ours (see Player).
+    const positionSeconds = jellyfinPlayer ? jellyfinPlayer.state.positionSeconds : undefined;
+    sendToJellyfin({ type: 'next', positionSeconds });
   });
 
   jellyfinPlayer.on('finished', (reason, current) => {
