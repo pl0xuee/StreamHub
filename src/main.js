@@ -1319,6 +1319,20 @@ ipcMain.on('remove-grid-pane', (_e, paneId) => {
   broadcast();
 });
 
+// The quick switch closed: hand the keyboard back from the chrome to what is now showing — the film
+// if mpv is in front, otherwise the page — so Space and the arrows work without a click first. Only
+// while the chrome still has it; if the user has already clicked somewhere, that is theirs.
+ipcMain.on('focus-page', (e) => {
+  if (!chromeView || e.sender !== chromeView.webContents) return;
+  if (!chromeView.webContents.isFocused()) return;
+  if (jellyfinPlayer && jellyfinPlayer.inFront()) {
+    jellyfinPlayer.focusVideo();
+    return;
+  }
+  const wc = viewManager && viewManager.getActiveWebContents();
+  if (wc && !wc.isDestroyed()) wc.focus();
+});
+
 // The renderer knows what the chrome is showing; main.js knows what that costs in mouse events.
 // See CHROME_REGIONS.
 ipcMain.on('set-chrome-region', (_e, region, inset) => {

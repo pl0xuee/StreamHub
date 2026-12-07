@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('shell', {
   setChromeRegion: (region, inset) => ipcRenderer.send('set-chrome-region', region, inset),
   toggleFullscreen: () => ipcRenderer.send('toggle-fullscreen'),
   reload: () => ipcRenderer.send('reload-active'),
+  focusPage: () => ipcRenderer.send('focus-page'),
   back: () => ipcRenderer.send('go-back'),
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   // Resolves to the blocker's real state, which is not always the one that was asked for

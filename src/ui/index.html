@@ -162,8 +162,9 @@
           autocomplete="off"
           spellcheck="false"
           placeholder="Switch to…"
+          aria-label="Switch to service"
         />
-        <kbd>Esc</kbd>
+        <kbd aria-hidden="true">Esc</kbd>
       </label>
       <ul id="palette-list" class="palette-list"></ul>
       <p class="palette-hint">
@@ -173,7 +174,7 @@
       </p>
     </div>
 
-    <aside id="sheet-settings" class="sheet" hidden tabindex="-1" aria-label="Settings">
+    <aside id="sheet-settings" class="sheet" hidden tabindex="-1" role="dialog" aria-modal="true" aria-label="Settings">
       <header class="sheet-head">
         <h1>Settings</h1>
         <button class="sheet-close" data-close-sheet title="Close (Esc)" aria-label="Close">
@@ -380,7 +381,7 @@
       </div>
     </aside>
 
-    <aside id="sheet-removed" class="sheet" hidden tabindex="-1" aria-label="Removed services">
+    <aside id="sheet-removed" class="sheet" hidden tabindex="-1" role="dialog" aria-modal="true" aria-label="Removed services">
       <header class="sheet-head">
         <h1>Removed</h1>
         <button class="sheet-close" data-close-sheet title="Close (Esc)" aria-label="Close">
@@ -388,9 +389,9 @@
         </button>
       </header>
       <div class="sheet-body">
-        <p class="sheet-lede">Click one to add it back to your list.</p>
+        <p id="removed-lede" class="sheet-lede">Click one to add it back to your list.</p>
         <ul id="removed-list" class="services"></ul>
-        <p id="removed-empty" class="empty" hidden>Nothing removed. Sites you delete show up here.</p>
+        <p id="removed-empty" class="empty" hidden>Nothing removed. Services you remove show up here.</p>
       </div>
     </aside>
 

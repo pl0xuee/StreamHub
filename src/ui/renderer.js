@@ -155,6 +155,9 @@ function makeServiceEl(svc) {
   li.draggable = true;
   li.tabIndex = 0;
   li.setAttribute('role', 'button');
+  // Named outright: in the collapsed rail the label is hidden and the row would read as its initial.
+  li.setAttribute('aria-label', svc.name);
+  if (isSelected(svc.id)) li.setAttribute('aria-current', 'true');
   brand(li, svc);
   // The label is dropped in the collapsed rail, which leaves only a coloured initial —
   // and two services can share one (YouTube and YouTube TV both give "Y"). In grid mode,
@@ -245,6 +248,7 @@ function makeServiceEl(svc) {
 
   li.addEventListener('dragstart', () => {
     dragging = true;
+    dropped = false;
     holdPeek();
     // Defer so the class lands after the drag image is captured.
     requestAnimationFrame(() => li.classList.add('dragging'));
@@ -252,9 +256,13 @@ function makeServiceEl(svc) {
   li.addEventListener('dragend', () => {
     dragging = false;
     li.classList.remove('dragging');
-    // Commit whatever order the DOM ended up in.
-    const ids = Array.from(listEl.children).map((c) => c.dataset.id);
-    window.shell.reorderServices(ids);
+    // Commit whatever order the DOM ended up in — but only if it was dropped on the list. Esc, or
+    // letting go somewhere else, is changing your mind: put the order back as it was.
+    if (dropped) {
+      const ids = Array.from(listEl.children).map((c) => c.dataset.id);
+      window.shell.reorderServices(ids);
+    }
+    afterDrag();
     releasePeek();
   });
 
@@ -272,6 +280,11 @@ function afterElement(y) {
   }
   return closest.el;
 }
+
+listEl.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropped = true;
+});
 
 listEl.addEventListener('dragover', (e) => {
   e.preventDefault();
@@ -293,6 +306,12 @@ listEl.addEventListener('dragover', (e) => {
 // two" from its own row. Dragging moves the *pane*, which keeps its own view, so the page a tile is
 // showing travels with it — nothing reloads and nothing playing is interrupted.
 function renderGridPreview() {
+  // Not mid-drag: rebuilding detaches the tile being dragged, and Chromium then never sends its
+  // dragend — which would leave `dragging` set and the sidebar unable to stow. Caught up afterwards.
+  if (dragging) {
+    renderAfterDrag = true;
+    return;
+  }
   const panes = state.gridPanes || [];
   gridPanelEl.hidden = !state.gridMode;
   if (gridPanelEl.hidden) return;
@@ -334,6 +353,7 @@ function renderGridPreview() {
     tile.append(num, mark, close);
     tile.addEventListener('dragstart', () => {
       dragging = true;
+      dropped = false;
       holdPeek();
       // Defer so the class lands after the drag image is captured.
       requestAnimationFrame(() => tile.classList.add('dragging'));
@@ -341,9 +361,12 @@ function renderGridPreview() {
     tile.addEventListener('dragend', () => {
       dragging = false;
       tile.classList.remove('dragging');
-      // Commit whatever order the DOM ended up in.
-      const ids = Array.from(gridPreviewEl.children).map((c) => c.dataset.paneId);
-      window.shell.reorderGridPanes(ids);
+      // Commit whatever order the DOM ended up in, if it was dropped on the preview (see the rows).
+      if (dropped) {
+        const ids = Array.from(gridPreviewEl.children).map((c) => c.dataset.paneId);
+        window.shell.reorderGridPanes(ids);
+      }
+      afterDrag();
       releasePeek();
     });
     gridPreviewEl.appendChild(tile);
@@ -397,6 +420,11 @@ function afterTile(x, y) {
   }
   return null;
 }
+
+gridPreviewEl.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropped = true;
+});
 
 gridPreviewEl.addEventListener('dragover', (e) => {
   e.preventDefault();
@@ -485,6 +513,8 @@ menuServerEl.addEventListener('click', () => {
   if (!id) return;
   window.shell.changeServer(id);
   if (!state.gridMode) window.shell.switchService(id);
+  // In a grid the question only shows if the service has a pane to show it in.
+  else if (!panesFor(id).length && !state.gridFull) window.shell.addGridPane(id);
 });
 
 menuSignoutEl.addEventListener('click', () => {
@@ -531,9 +561,33 @@ window.addEventListener('keydown', (e) => {
 });
 menuEl.addEventListener('click', (e) => e.stopPropagation());
 
+// The rows are rebuilt from state on every broadcast, which used to throw keyboard focus back to
+// the top of the page each time — after every Enter on a row. Note what had focus and put it back.
 function renderServices() {
+  if (dragging) {
+    renderAfterDrag = true; // see renderGridPreview
+    return;
+  }
+  const active = document.activeElement;
+  const row = active && listEl.contains(active) ? active.closest('.service') : null;
+  const focusId = row ? row.dataset.id : null;
+  const focusPart = row && active !== row ? active.className : null;
   listEl.innerHTML = '';
   for (const svc of state.services) listEl.appendChild(makeServiceEl(svc));
+  if (focusId) {
+    const again = Array.from(listEl.children).find((c) => c.dataset.id === focusId);
+    const target = again && focusPart ? again.querySelector('.' + focusPart.split(' ')[0]) : again;
+    if (target) target.focus({ preventScroll: true });
+    else if (listEl.firstElementChild) listEl.firstElementChild.focus({ preventScroll: true });
+  }
+}
+
+// A drag has finished, dropped or not: draw what the state now says — the committed order once
+// main broadcasts it, or the old order back for a cancelled drag.
+function afterDrag() {
+  renderAfterDrag = false;
+  renderServices();
+  renderGridPreview();
 }
 
 function setCollapsed(collapsed) {
@@ -637,6 +691,8 @@ const IDLE_STOW_MS = 4000;
 let openSheetName = null;
 let paletteOpen = false;
 let dragging = false;
+let dropped = false; // the drag in progress ended on its own list, rather than being cancelled
+let renderAfterDrag = false; // a state broadcast arrived mid-drag and is waiting to be drawn
 
 let region = 'sidebar'; // the chrome-view region main.js was last asked for
 let dockInset = 'sidebar'; // …and how much of the window the sidebar itself was holding
@@ -699,7 +755,15 @@ function holdPeek() {
 // switch, a service's menu. While any of them is up the pointer is off the sidebar by design, and
 // the sidebar sliding away underneath would leave the panel that came from it hanging in space.
 function heldOpen() {
-  return Boolean(openSheetName || paletteOpen || !menuEl.hidden || dragging);
+  return Boolean(
+    openSheetName || paletteOpen || !menuEl.hidden || dragging || keyboardInSidebar(),
+  );
+}
+
+// Someone tabbing through the sidebar is using it as surely as a pointer resting on it is. Only
+// keyboard focus counts: a mouse click also leaves focus on a row, and that must not pin it out.
+function keyboardInSidebar() {
+  return Boolean(sidebarEl.querySelector(':focus-visible'));
 }
 
 // Let it go, after `delay`. Anything that holds the sidebar in — the pointer arriving, a sheet
@@ -734,8 +798,11 @@ const sheetEls = {
   removed: document.getElementById('sheet-removed'),
 };
 
+let sheetOpener = null; // what had focus when a sheet opened, to hand it back on close
+
 function openSheet(name) {
   if (!sheetEls[name]) return;
+  if (!openSheetName) sheetOpener = document.activeElement;
   if (!menuEl.hidden) closeServiceMenu();
   if (paletteOpen) {
     paletteOpen = false;
@@ -759,6 +826,11 @@ function closeSheet() {
   if (!paletteOpen) scrimEl.hidden = true;
   syncChromeRegion();
   releasePeek();
+  const opener = sheetOpener;
+  sheetOpener = null;
+  if (opener && opener.isConnected && typeof opener.focus === 'function') {
+    opener.focus({ preventScroll: true });
+  }
 }
 
 // ---- Quick switch ----
@@ -784,7 +856,9 @@ function renderPalette() {
   if (!matches.length) {
     const li = document.createElement('li');
     li.className = 'palette-empty';
-    li.textContent = 'No service by that name.';
+    li.textContent = (state.services || []).length
+      ? 'No service by that name.'
+      : 'No services in your list — add one back from Removed.';
     paletteListEl.appendChild(li);
     return;
   }
@@ -856,6 +930,9 @@ function closePalette() {
   if (!openSheetName) scrimEl.hidden = true;
   syncChromeRegion();
   releasePeek();
+  // The quick switch took the keyboard from the page to open; give it back, to the page that is
+  // now showing, so Space and the arrows reach it without a click first.
+  if (!openSheetName && window.shell.focusPage) window.shell.focusPage();
 }
 
 // Enter switches; Shift+Enter tiles it as another grid pane. In grid mode there is nothing to
@@ -864,9 +941,10 @@ function choosePalette(svc, asPane) {
   if (!svc) return;
   const adding = asPane || state.gridMode;
   if (adding && state.gridFull) return;
-  closePalette();
+  // Switch first, so the page the keyboard is handed back to (in closePalette) is the new one.
   if (adding) window.shell.addGridPane(svc.id);
   else window.shell.switchService(svc.id);
+  closePalette();
 }
 
 // ---- Settings sheet ----
@@ -885,6 +963,7 @@ const autoHideEl = document.getElementById('chk-autohide');
 const glassEl = document.getElementById('chk-glass');
 const mpvEl = document.getElementById('chk-mpv');
 const mpvSubEl = document.getElementById('sub-mpv');
+let mpvSubDefault = null; // the explanation the markup ships with, for when mpv turns up
 const scaleEl = document.getElementById('sel-scale');
 const scaleSubEl = document.getElementById('scale-sub');
 const scaleNoteEl = document.getElementById('scale-note');
@@ -957,6 +1036,8 @@ const removedEmptyEl = document.getElementById('removed-empty');
 function renderRemoved(removed) {
   removedListEl.replaceChildren();
   removedEmptyEl.hidden = removed.length > 0;
+  // "Click one to add it back" over an empty list is an instruction with nothing to act on.
+  document.getElementById('removed-lede').hidden = removed.length === 0;
   for (const svc of removed) {
     const li = document.createElement('li');
     li.className = 'service restorable';
@@ -1005,8 +1086,11 @@ function renderSheets() {
   const hasMpv = state.mpvAvailable === true;
   mpvEl.checked = hasMpv && state.mpvPlayback !== false;
   mpvEl.disabled = !hasMpv;
-  if (!hasMpv && mpvSubEl) {
-    mpvSubEl.textContent = 'mpv is not installed — Jellyfin plays in the browser player until it is';
+  if (mpvSubEl) {
+    if (mpvSubDefault === null) mpvSubDefault = mpvSubEl.textContent;
+    mpvSubEl.textContent = hasMpv
+      ? mpvSubDefault
+      : 'mpv is not installed — Jellyfin plays in the browser player until it is';
   }
   trayEl.checked = state.minimizeToTray === true;
   renderDisplayScale();
@@ -1281,6 +1365,14 @@ async function init() {
   // pointer already sitting on the sidebar when it appeared never sent an enter event, and it
   // would otherwise slide out from under someone who is reading it.
   sidebarEl.addEventListener('mousemove', holdPeek);
+  // And the keyboard: Tab into a stowed sidebar brings it out, rather than walking through
+  // controls translated off the edge of the window. Leaving it with the keyboard lets it go.
+  sidebarEl.addEventListener('focusin', (e) => {
+    if (e.target.matches(':focus-visible')) holdPeek();
+  });
+  sidebarEl.addEventListener('focusout', (e) => {
+    if (!sidebarEl.contains(e.relatedTarget)) setTimeout(releasePeek, 0);
+  });
 
   window.shell.onState((next) => applyState(next));
 }
