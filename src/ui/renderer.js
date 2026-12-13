@@ -243,7 +243,14 @@ function makeServiceEl(svc) {
   });
   li.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    openServiceMenu(svc, e.clientX, e.clientY);
+    // The menu key or Shift+F10 on a focused row: put the menu by the row rather than wherever the
+    // pointer happens to be resting, and give it the keyboard so the arrows can walk it.
+    if (li.matches(':focus-visible')) {
+      const box = li.getBoundingClientRect();
+      openServiceMenu(svc, box.left + 24, box.bottom, li);
+    } else {
+      openServiceMenu(svc, e.clientX, e.clientY);
+    }
   });
 
   li.addEventListener('dragstart', () => {
@@ -436,11 +443,22 @@ gridPreviewEl.addEventListener('dragover', (e) => {
 });
 
 // ---- Per-service context menu (right-click a row) ----
+// The row a keyboard-opened menu came from, to hand the keyboard back to when it closes.
+let menuOpener = null;
+
+// The menu's items that can be chosen right now, in order.
+function menuItems() {
+  return Array.from(menuEl.querySelectorAll('.context-item')).filter((b) => !b.hidden && !b.disabled);
+}
+
 function closeServiceMenu() {
   // Every click anywhere comes through here (see the window listener below). With no menu up there
   // is nothing to close — and the releasePeek at the end would otherwise stow a sidebar the user
   // has just clicked a button on, 180ms later, with the pointer still sitting on it.
   if (menuEl.hidden) return;
+  // Only if the keyboard is still in the menu: a click somewhere else has put focus where it wants.
+  const opener = menuEl.contains(document.activeElement) ? menuOpener : null;
+  menuOpener = null;
   menuEl.hidden = true;
   menuServiceId = null;
   menuWanted = null;
@@ -449,9 +467,10 @@ function closeServiceMenu() {
   // The pointer has been off the sidebar the whole time the menu was up; now that it is gone, let
   // the sidebar go the way it would have.
   releasePeek();
+  if (opener && opener.isConnected) opener.focus({ preventScroll: true });
 }
 
-function openServiceMenu(svc, x, y) {
+function openServiceMenu(svc, x, y, opener = null) {
   menuServiceId = svc.id;
   menuTitleEl.textContent = svc.name;
   brand(menuEl, svc);
@@ -481,6 +500,11 @@ function openServiceMenu(svc, x, y) {
   // clamped into it. The request lands a frame or two later, hence the reposition on resize.
   syncChromeRegion();
   positionMenu();
+  menuOpener = opener;
+  if (opener) {
+    const first = menuItems()[0];
+    if (first) first.focus();
+  }
 }
 
 // Keep the menu on screen when the row is near an edge. Re-run whenever the chrome view's own
@@ -541,6 +565,39 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (paletteOpen) closePalette();
     else openPalette();
+    return;
+  }
+
+  // The right-click menu walks with the arrows, wrapping at either end.
+  if (!menuEl.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const items = menuItems();
+    if (!items.length) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement);
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    items[(at + step + items.length) % items.length].focus();
+    return;
+  }
+
+  // A sheet or the quick switch is modal (aria-modal says so to a screen reader), so Tab goes round
+  // inside it rather than wandering off into the sidebar hidden behind the scrim.
+  if (e.key === 'Tab' && menuEl.hidden && (paletteOpen || openSheetName)) {
+    const box = paletteOpen ? paletteEl : sheetEls[openSheetName];
+    const focusables = Array.from(
+      box.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'),
+    ).filter((el) => !el.disabled && el.getClientRects().length > 0);
+    if (focusables.length) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const inside = box.contains(document.activeElement);
+      if (e.shiftKey && (!inside || document.activeElement === first || document.activeElement === box)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
     return;
   }
 
@@ -1254,6 +1311,10 @@ async function init() {
     setAdblockSub(wanted ? 'Loading filter lists…' : ADBLOCK_SUB, false);
     try {
       renderAdblock(await window.shell.setAdblock(wanted));
+    } catch {
+      // The main process could not answer: show what the last state said rather than the tick the
+      // user asked for, which may not be true.
+      renderAdblock(state.adblock);
     } finally {
       adblockEl.disabled = false;
     }
@@ -1277,6 +1338,8 @@ async function init() {
     refreshBtn.textContent = 'Updating…';
     try {
       renderAdblock(await window.shell.refreshFilters());
+    } catch {
+      renderAdblock(state.adblock);
     } finally {
       refreshBtn.disabled = false;
       refreshBtn.textContent = label;

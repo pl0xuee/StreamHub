@@ -181,6 +181,19 @@ const DENIED_PERMISSIONS = new Set([
   'fileSystem',
 ]);
 
+// A popup window a service opened — a sign-in flow, usually. It shares the service's session, so the
+// permission policy above already covers it; this adds the navigation rules a view gets in
+// ensureView, and hands its own popups the same treatment, however deep the chain goes.
+function guardPopup(win) {
+  if (!win || win.isDestroyed()) return;
+  const wc = win.webContents;
+  wc.on('will-frame-navigate', (details) => {
+    if (!isNavigable(details.url)) details.preventDefault();
+  });
+  wc.setWindowOpenHandler(({ url }) => (isNavigable(url) ? { action: 'allow' } : { action: 'deny' }));
+  wc.on('did-create-window', (child) => guardPopup(child));
+}
+
 // Install the permission policy on a service session, once.
 function restrictPermissions(ses) {
   if (ses.__streamhubPermissions) return;
@@ -653,10 +666,32 @@ class ViewManager {
       };
     });
 
+    // The popup gets the same rules as the view that opened it. Its own window.open and its own
+    // navigations are otherwise unguarded — a sign-in popup that opens another, or follows a link
+    // to a custom scheme, would reach the OS handler the view itself is kept away from.
+    wc.on('did-create-window', (child) => guardPopup(child));
+
     // Drop navigations to non-web schemes, in any frame, before Chromium can punt them
     // to the OS external-protocol handler. See ALLOWED_PROTOCOLS above.
     wc.on('will-frame-navigate', (details) => {
       if (!isNavigable(details.url)) details.preventDefault();
+    });
+
+    // A renderer that crashed (out of memory, a GPU process taking it down, a CDM fault) leaves a
+    // blank pane with no hint of why, and Chromium never sends the "paused" for media it was
+    // playing — so the display-sleep inhibitor would stay held under a dead page. Forget its
+    // players and load it again; a page that crashes again straight away is left for the user to
+    // reload by hand rather than spun round in a loop.
+    let crashedAt = 0;
+    wc.on('render-process-gone', (_e, details) => {
+      this.onMediaChange(view, null);
+      if (!details || details.reason === 'clean-exit' || details.reason === 'killed') return;
+      const now = Date.now();
+      if (now - crashedAt < 30000) return;
+      crashedAt = now;
+      setTimeout(() => {
+        if (!wc.isDestroyed() && this.views.get(view.__viewKey) === view) this.reloadView(view);
+      }, 1000);
     });
 
     // A keystroke inside a service view never reaches our own renderer — the page has it. Ctrl+K is

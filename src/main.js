@@ -858,6 +858,27 @@ function createWindow() {
   // sidebar is gone until a restart, and whatever page was dropped is handed window.shell.
   chromeView.webContents.on('will-navigate', (e) => e.preventDefault());
   chromeView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // A chrome whose renderer has died is a window with no sidebar and nothing to click to get one
+  // back. Load it again — but not in a loop: a crash that comes straight back is left alone rather
+  // than spinning a process up every few hundred milliseconds.
+  let chromeCrashedAt = 0;
+  chromeView.webContents.on('render-process-gone', (_e, details) => {
+    if (!details || details.reason === 'clean-exit') return;
+    const now = Date.now();
+    if (now - chromeCrashedAt < 10000) return;
+    chromeCrashedAt = now;
+    setTimeout(() => {
+      if (chromeView && !chromeView.webContents.isDestroyed()) {
+        // A fresh renderer starts out believing it holds the sidebar's region, and only says so
+        // when that changes. Agree with it now, or a sheet that was open when it crashed leaves the
+        // chrome covering the whole window — eating every click meant for the page.
+        chromeRegion = 'sidebar';
+        dockInsetWidth = SIDEBAR_WIDTH;
+        layout();
+        chromeView.webContents.loadFile(path.join(__dirname, 'ui', 'index.html'));
+      }
+    }, 500);
+  });
   baseWindow.contentView.addChildView(chromeView);
   // Transparent so the picture shows through the chrome. The page sets its own background to
   // `transparent` too — both halves are needed, or Chromium paints the view's base colour first.
@@ -1252,17 +1273,41 @@ function buildAppMenu() {
 }
 
 // ---- IPC from the sidebar UI ----
-ipcMain.handle('get-config', () => statePayload());
+//
+// Only the chrome carries preload.js, so in normal running nothing else can send on these channels.
+// That is a property of which preload each view was given, though, not of the channels themselves:
+// a service renderer that has been compromised can send on any channel it likes. Checking the
+// sender makes it structural — every one of these is the sidebar's, and answers nobody else. The
+// setup page and the Jellyfin view have their own channels, below, with their own checks.
+function fromChrome(event) {
+  const sender = event && event.sender;
+  if (!sender || !chromeView || chromeView.webContents.isDestroyed()) return false;
+  if (sender !== chromeView.webContents) return false;
+  const frame = event.senderFrame;
+  return !frame || !frame.parent;
+}
 
-ipcMain.on('switch-service', (_e, serviceId) => switchService(serviceId));
+function onChrome(channel, listener) {
+  ipcMain.on(channel, (event, ...args) => {
+    if (fromChrome(event)) listener(event, ...args);
+  });
+}
+
+function handleChrome(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => (fromChrome(event) ? handler(event, ...args) : null));
+}
+
+handleChrome('get-config', () => statePayload());
+
+onChrome('switch-service', (_e, serviceId) => switchService(serviceId));
 
 // Flip the multi-view grid on or off (the sidebar's grid button).
-ipcMain.on('toggle-grid', () => setGridMode(!gridMode));
+onChrome('toggle-grid', () => setGridMode(!gridMode));
 
 // While grid mode is on, clicking a sidebar service adds a pane for it. Clicking one already in
 // the grid adds *another* pane rather than removing it, so a service can be tiled several times
 // over — two Twitch streams at once, say. Removal is per pane, below.
-ipcMain.on('add-grid-pane', (_e, serviceId) => {
+onChrome('add-grid-pane', (_e, serviceId) => {
   if (!config.services.some((s) => s.id === serviceId)) return;
   // Asking for a pane from single view is a way *into* the grid, not a no-op: seed the grid with
   // whatever is showing, then tile the chosen service beside it. This is what Shift+Enter in the
@@ -1282,7 +1327,7 @@ ipcMain.on('add-grid-pane', (_e, serviceId) => {
 // and an empty grid would show nothing at all.
 // Rearrange the panes: packed, stacked one above another, or side by side. Only bounds change,
 // so the layout can be switched mid-stream without interrupting anything that is playing.
-ipcMain.on('set-grid-layout', (_e, layout) => {
+onChrome('set-grid-layout', (_e, layout) => {
   if (!GRID_LAYOUTS.includes(layout)) return;
   gridLayout = layout;
   viewManager.setGridLayout(layout);
@@ -1296,7 +1341,7 @@ ipcMain.on('set-grid-layout', (_e, layout) => {
 // drag. Reordering panes rather than services is what makes a tile carry its page with it: each
 // pane keeps its own view, so nothing reloads and nothing playing is interrupted — only the
 // bounds each view is given change, exactly as with the layout picker.
-ipcMain.on('reorder-grid-panes', (_e, orderedIds) => {
+onChrome('reorder-grid-panes', (_e, orderedIds) => {
   if (!gridMode || !Array.isArray(orderedIds)) return;
   const byId = new Map(gridPanes.map((p) => [p.paneId, p]));
   const next = [];
@@ -1316,7 +1361,7 @@ ipcMain.on('reorder-grid-panes', (_e, orderedIds) => {
   broadcast();
 });
 
-ipcMain.on('remove-grid-pane', (_e, paneId) => {
+onChrome('remove-grid-pane', (_e, paneId) => {
   if (!gridMode || gridPanes.length <= 1) return;
   const i = gridPanes.findIndex((p) => p.paneId === paneId);
   if (i === -1) return;
@@ -1329,7 +1374,7 @@ ipcMain.on('remove-grid-pane', (_e, paneId) => {
 // The quick switch closed: hand the keyboard back from the chrome to what is now showing — the film
 // if mpv is in front, otherwise the page — so Space and the arrows work without a click first. Only
 // while the chrome still has it; if the user has already clicked somewhere, that is theirs.
-ipcMain.on('focus-page', (e) => {
+onChrome('focus-page', (e) => {
   if (!chromeView || e.sender !== chromeView.webContents) return;
   if (!chromeView.webContents.isFocused()) return;
   if (jellyfinPlayer && jellyfinPlayer.inFront()) {
@@ -1342,7 +1387,7 @@ ipcMain.on('focus-page', (e) => {
 
 // The renderer knows what the chrome is showing; main.js knows what that costs in mouse events.
 // See CHROME_REGIONS.
-ipcMain.on('set-chrome-region', (_e, region, inset) => {
+onChrome('set-chrome-region', (_e, region, inset) => {
   if (!Object.prototype.hasOwnProperty.call(CHROME_REGIONS, region)) return;
   const insetWidth = CHROME_REGIONS[inset];
   const nextInset = typeof insetWidth === 'number' ? insetWidth : dockInsetWidth;
@@ -1641,7 +1686,7 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
   }
 });
 
-ipcMain.on('toggle-sidebar', () => {
+onChrome('toggle-sidebar', () => {
   sidebarCollapsed = !sidebarCollapsed;
   // No layout call here: the renderer reports how much of the window the sidebar is holding once it
   // has re-rendered, and that is the one thing the docked inset is allowed to come from — see
@@ -1652,7 +1697,7 @@ ipcMain.on('toggle-sidebar', () => {
 });
 
 // Reorder the enabled list to match the ids the sidebar sends after a drag.
-ipcMain.on('reorder-services', (_e, orderedIds) => {
+onChrome('reorder-services', (_e, orderedIds) => {
   if (!Array.isArray(orderedIds)) return;
   const byId = new Map(config.services.map((s) => [s.id, s]));
   const next = [];
@@ -1670,7 +1715,7 @@ ipcMain.on('reorder-services', (_e, orderedIds) => {
 
 // Remove a service to the "removed" list (its login partition is kept on disk, so
 // restoring later keeps the session). If it was active, fall back to another service.
-ipcMain.on('remove-service', (_e, serviceId) => {
+onChrome('remove-service', (_e, serviceId) => {
   const idx = config.services.findIndex((s) => s.id === serviceId);
   if (idx === -1) return;
   const [service] = config.services.splice(idx, 1);
@@ -1700,7 +1745,7 @@ ipcMain.on('remove-service', (_e, serviceId) => {
 });
 
 // Move a service back from the removed list to the end of the enabled list.
-ipcMain.on('restore-service', (_e, serviceId) => {
+onChrome('restore-service', (_e, serviceId) => {
   const idx = config.removed.findIndex((s) => s.id === serviceId);
   if (idx === -1) return;
   const [service] = config.removed.splice(idx, 1);
@@ -1850,7 +1895,7 @@ ipcMain.handle('set-server-url', (event, serviceId, input) => {
 // From the sidebar's right-click menu: forget the address and go back to the setup page. The old
 // one is kept to be offered there, and nothing else about the service — its login above all — is
 // touched, so pointing it at the same server again picks up exactly where it left off.
-ipcMain.on('change-server', (_e, serviceId) => {
+onChrome('change-server', (_e, serviceId) => {
   applyServerUrl(serviceId, '').catch(() => {});
 });
 
@@ -1861,7 +1906,7 @@ ipcMain.on('change-server', (_e, serviceId) => {
 // view is constructed. So the Jellyfin views are torn down and rebuilt, exactly as changing the
 // server address does. The login is untouched, because that lives in the session partition
 // rather than the view.
-ipcMain.handle('set-mpv-playback', async (_e, on) => {
+handleChrome('set-mpv-playback', async (_e, on) => {
   config.settings.mpvPlayback = on === true;
   viewManager.mpvPlayback = config.settings.mpvPlayback && Player.available();
 
@@ -1894,7 +1939,7 @@ ipcMain.handle('set-mpv-playback', async (_e, on) => {
   return config.settings.mpvPlayback;
 });
 
-ipcMain.handle('set-glass-sidebar', (_e, on) => {
+handleChrome('set-glass-sidebar', (_e, on) => {
   config.settings.glassSidebar = on === true;
   // The picture either runs the full width of the window with the chrome over it, or starts where
   // the sidebar ends. Re-laying out is all it takes; nothing reloads.
@@ -1909,7 +1954,7 @@ ipcMain.handle('set-glass-sidebar', (_e, on) => {
 // fetch the filter engine, which can fail (offline, upstream down) — setEnabled reports the
 // state it actually reached rather than the one that was asked for, so the checkbox can
 // snap back instead of lying.
-ipcMain.handle('set-adblock', async (_e, on) => {
+handleChrome('set-adblock', async (_e, on) => {
   const enabled = await adblocker.setEnabled(on);
   config.settings.adblock = enabled;
   persist();
@@ -1924,8 +1969,13 @@ ipcMain.handle('set-adblock', async (_e, on) => {
 // Turn blocking off for a single service while leaving it on everywhere else. This is the
 // escape hatch when a filter rule breaks one site: it should cost you that site's blocking,
 // not all of it.
-ipcMain.handle('set-service-adblock', async (_e, serviceId, on) => {
-  if (typeof serviceId !== 'string') return adblocker.status();
+handleChrome('set-service-adblock', async (_e, serviceId, on) => {
+  // Only a service the app knows: the exclusion list is saved, and an id nobody has would sit in
+  // the config for good.
+  const known = (list) => list.some((s) => s.id === serviceId);
+  if (typeof serviceId !== 'string' || !(known(config.services) || known(config.removed))) {
+    return adblocker.status();
+  }
   await adblocker.setServiceEnabled(serviceId, on !== false);
   config.settings.adblockOff = adblocker.status().excluded;
   persist();
@@ -1937,7 +1987,7 @@ ipcMain.handle('set-service-adblock', async (_e, serviceId, on) => {
 
 // Sign out of a service by wiping its cookies/storage/cache. Destructive and easy to hit by
 // accident from a context menu, so confirm first and name the service being wiped.
-ipcMain.handle('clear-service-data', async (_e, serviceId) => {
+handleChrome('clear-service-data', async (_e, serviceId) => {
   const service = config.services.find((s) => s.id === serviceId);
   if (!service) return false;
   const r = await dialog.showMessageBox(baseWindow, {
@@ -1957,14 +2007,14 @@ ipcMain.handle('clear-service-data', async (_e, serviceId) => {
 
 // Pull fresh filter lists now. The fix for a site's new anti-adblock arrives as a list
 // update, so waiting out the weekly refresh is not always acceptable.
-ipcMain.handle('refresh-filters', async () => {
+handleChrome('refresh-filters', async () => {
   const ok = await adblocker.refresh();
   if (ok) viewManager.reloadAll();
   broadcast();
   return adblocker.status();
 });
 
-ipcMain.handle('set-tray', (_e, on) => {
+handleChrome('set-tray', (_e, on) => {
   config.settings.minimizeToTray = on === true;
   persist();
   applyTraySetting();
@@ -1972,7 +2022,7 @@ ipcMain.handle('set-tray', (_e, on) => {
   return config.settings.minimizeToTray;
 });
 
-ipcMain.handle('set-auto-hide-sidebar', (_e, on) => {
+handleChrome('set-auto-hide-sidebar', (_e, on) => {
   config.settings.autoHideSidebar = on === true;
   persist();
   broadcast();
@@ -1981,7 +2031,7 @@ ipcMain.handle('set-auto-hide-sidebar', (_e, on) => {
 
 // How large the app is drawn. Applied at once — it is zoom, not a device scale factor, so nothing
 // has to restart — and applyDisplayScale broadcasts what it settled on.
-ipcMain.handle('set-display-scale', (_e, value) => {
+handleChrome('set-display-scale', (_e, value) => {
   config.settings.displayScale = displayScale.cleanChoice(value);
   persist();
   applyDisplayScale();
@@ -1991,7 +2041,7 @@ ipcMain.handle('set-display-scale', (_e, value) => {
 
 // GPU video decoding is a Chromium command-line switch, set before the app is ready (see the top
 // of this file), so a change here only takes effect on the next launch. The sheet says so.
-ipcMain.handle('set-hw-decode', (_e, on) => {
+handleChrome('set-hw-decode', (_e, on) => {
   config.settings.hwDecode = on === true;
   persist();
   broadcast();
@@ -1999,14 +2049,14 @@ ipcMain.handle('set-hw-decode', (_e, on) => {
 });
 
 // The XWayland vsync workaround (see the top of this file). A launch flag too, same as above.
-ipcMain.handle('set-smooth-playback', (_e, on) => {
+handleChrome('set-smooth-playback', (_e, on) => {
   config.settings.smoothPlayback = on === true;
   persist();
   broadcast();
   return config.settings.smoothPlayback;
 });
 
-ipcMain.handle('set-enhance', (_e, key, on) => {
+handleChrome('set-enhance', (_e, key, on) => {
   // Round-trip through cleanEnhance so an unknown key from the UI cannot write itself into the
   // saved settings, and the stored object always has exactly the keys this build knows about.
   config.settings.enhance = cleanEnhance({ ...config.settings.enhance, [key]: on === true });
@@ -2016,13 +2066,13 @@ ipcMain.handle('set-enhance', (_e, key, on) => {
   return config.settings.enhance;
 });
 
-ipcMain.on('toggle-fullscreen', () => {
+onChrome('toggle-fullscreen', () => {
   if (!baseWindow || baseWindow.isDestroyed()) return;
   baseWindow.setFullScreen(!baseWindow.isFullScreen());
 });
 
-ipcMain.on('reload-active', () => viewManager.reloadActive());
-ipcMain.on('go-back', () => viewManager.goBack());
+onChrome('reload-active', () => viewManager.reloadActive());
+onChrome('go-back', () => viewManager.goBack());
 
 // Numeric version compare: is `latest` newer than `current`? (e.g. "0.2.0" > "0.1.0")
 function isNewerVersion(latest, current) {
@@ -2054,8 +2104,21 @@ function canSelfUpdate() {
   );
 }
 
+// The release page GitHub's API named, if it really is one of this repo's — otherwise the latest
+// release page. The address arrives in a network response and goes to the desktop's URL handler,
+// which will open any scheme it knows; only a GitHub page of our own has any business there.
 function openDownloadPage(url) {
-  shell.openExternal(url || `https://github.com/${REPO}/releases/latest`);
+  const fallback = `https://github.com/${REPO}/releases/latest`;
+  let target = fallback;
+  try {
+    const u = new URL(String(url || ''));
+    if (u.protocol === 'https:' && u.host === 'github.com' && u.pathname.startsWith(`/${REPO}/`)) {
+      target = u.href;
+    }
+  } catch {
+    target = fallback;
+  }
+  shell.openExternal(target).catch(() => {});
 }
 
 // Ask GitHub what the newest release is, without downloading anything. Used for the
@@ -2245,7 +2308,21 @@ async function downloadAndInstall(info) {
 // user download it from a browser. Whatever this learns also settles the sidebar button's
 // highlight: finding nothing must clear it, or it would keep flashing at an update the user
 // has just been told they do not have.
-ipcMain.handle('check-for-updates', async () => {
+// One check at a time. The button is disabled while one runs, but a second request arriving anyway
+// would stack a second set of dialogs and, past "Install", a second download of the same file.
+let updateCheckInFlight = false;
+
+handleChrome('check-for-updates', async () => {
+  if (updateCheckInFlight) return { busy: true };
+  updateCheckInFlight = true;
+  try {
+    return await checkForUpdatesInteractive();
+  } finally {
+    updateCheckInFlight = false;
+  }
+});
+
+async function checkForUpdatesInteractive() {
   const current = APP_VERSION;
   try {
     if (!canSelfUpdate()) {
@@ -2302,20 +2379,21 @@ ipcMain.handle('check-for-updates', async () => {
     await downloadAndInstall(result.updateInfo);
     return { hasUpdate: true, latest, current, installing: true };
   } catch (err) {
+    const message = (err && err.message) || String(err);
     // A failed self-update must not be a dead end (read-only AppImage path, no release
     // metadata, flaky network) — offer the browser download instead.
     const r = await dialog.showMessageBox(uiParent(), {
       type: 'error',
       message: 'Update failed',
-      detail: `${err.message}\n\nOpen the download page instead?`,
+      detail: `${message}\n\nOpen the download page instead?`,
       buttons: ['Open download page', 'Close'],
       defaultId: 0,
       cancelId: 1,
     });
     if (r.response === 0) openDownloadPage();
-    return { error: err.message };
+    return { error: message };
   }
-});
+}
 
 // ---- App lifecycle ----
 // A site asking for a client certificate gets none. Electron's default is to hand over the first

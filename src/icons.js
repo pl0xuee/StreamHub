@@ -53,7 +53,13 @@ function load() {
   try {
     const raw = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
     for (const [id, entry] of Object.entries(raw || {})) {
-      const png = entry && typeof entry.data === 'string' && entry.data.startsWith(PNG_DATA_URL);
+      // Base64 to the end, not just the right prefix: the chrome draws this inside a CSS url("…"),
+      // and a quote or bracket in a hand-edited cache would end that string early.
+      const png =
+        entry &&
+        typeof entry.data === 'string' &&
+        entry.data.startsWith(PNG_DATA_URL) &&
+        /^[A-Za-z0-9+/]+=*$/.test(entry.data.slice(PNG_DATA_URL.length));
       if (png) {
         cache[id] = { data: entry.data, full: entry.full === true, at: Number(entry.at) || 0 };
       }

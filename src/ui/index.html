@@ -396,13 +396,13 @@
     </aside>
 
     <!-- Right-click menu for a service row. Hidden until a row is right-clicked. -->
-    <div id="service-menu" class="context-menu" hidden>
+    <div id="service-menu" class="context-menu" hidden role="menu" aria-labelledby="menu-title">
       <div class="context-title" id="menu-title">Service</div>
-      <button id="menu-adblock" class="context-item">Block ads here</button>
+      <button id="menu-adblock" class="context-item" role="menuitem">Block ads here</button>
       <!-- Self-hosted services only (Jellyfin): the way back to the page that asks where the
            server is. Hidden on everything else, whose address is not the user's to choose. -->
-      <button id="menu-server" class="context-item" hidden>Change server…</button>
-      <button id="menu-signout" class="context-item danger">Sign out / clear data</button>
+      <button id="menu-server" class="context-item" role="menuitem" hidden>Change server…</button>
+      <button id="menu-signout" class="context-item danger" role="menuitem">Sign out / clear data</button>
     </div>
 
     <script src="renderer.js"></script>
