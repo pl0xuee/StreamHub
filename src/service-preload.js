@@ -1,5 +1,11 @@
-// Runs in every service view. Its job is to make the JS-visible browser identity agree
-// with the User-Agent the view presents (see CHROME_UA / FIREFOX_UA in services.js).
+// Runs in every service view, and in every frame of it — views.js turns on
+// nodeIntegrationInSubFrames for this preload alone (the name is misleading: it is what lets a
+// preload run in iframes; Node stays off everywhere). Its job is to make the JS-visible browser
+// identity agree with the User-Agent the view presents (see CHROME_UA / FIREFOX_UA in
+// services.js). Frames matter as much as the page: reCAPTCHA's checkbox, Google's one-tap and
+// Crunchyroll's player all live in cross-origin iframes, and each decides from its own frame.
+// Each frame reads its own host below, so a Google sign-in iframe inside YouTube wears Firefox
+// while the page around it stays Chrome, exactly as the headers for the two do.
 //
 // Electron reports brands like [Chromium, Not;A=Brand] with no "Google Chrome" entry,
 // and at the engine's real version — so a page could read navigator.userAgentData and
@@ -49,44 +55,53 @@ if (identity && identity.hideDolbyAudio) {
   webFrame.executeJavaScript(`(() => {
     const dolby = /\\b(ac-3|ec-3)\\b/i;
 
-    const isTypeSupported = MediaSource.isTypeSupported;
-    MediaSource.isTypeSupported = function (type) {
-      return dolby.test(type) ? false : isTypeSupported.call(this, type);
-    };
+    // Each one only where the frame has it. This runs in every frame now, sandboxed and insecure
+    // ones included, and EME in particular does not exist outside a secure context: wrapping a
+    // method that is not there would make one appear, which a page could notice.
+    if (typeof MediaSource !== 'undefined') {
+      const isTypeSupported = MediaSource.isTypeSupported;
+      MediaSource.isTypeSupported = function (type) {
+        return dolby.test(type) ? false : isTypeSupported.call(this, type);
+      };
+    }
 
     const canPlayType = HTMLMediaElement.prototype.canPlayType;
     HTMLMediaElement.prototype.canPlayType = function (type) {
       return dolby.test(type) ? '' : canPlayType.call(this, type);
     };
 
-    const decodingInfo = MediaCapabilities.prototype.decodingInfo;
-    MediaCapabilities.prototype.decodingInfo = function (config) {
-      if (config && config.audio && dolby.test(config.audio.contentType)) {
-        return Promise.resolve({
-          supported: false, smooth: false, powerEfficient: false, configuration: config,
-        });
-      }
-      return decodingInfo.call(this, config);
-    };
+    if (typeof MediaCapabilities !== 'undefined') {
+      const decodingInfo = MediaCapabilities.prototype.decodingInfo;
+      MediaCapabilities.prototype.decodingInfo = function (config) {
+        if (config && config.audio && dolby.test(config.audio.contentType)) {
+          return Promise.resolve({
+            supported: false, smooth: false, powerEfficient: false, configuration: config,
+          });
+        }
+        return decodingInfo.call(this, config);
+      };
+    }
 
     const requestAccess = Navigator.prototype.requestMediaKeySystemAccess;
-    Navigator.prototype.requestMediaKeySystemAccess = function (keySystem, configs) {
-      const kept = Array.from(configs || []).filter((config) => {
-        const audio = config && config.audioCapabilities;
-        if (!audio || audio.length === 0) return true;
-        return audio.some((c) => !dolby.test(c && c.contentType));
-      }).map((config) => {
-        const audio = config && config.audioCapabilities;
-        if (!audio || audio.length === 0) return config;
-        return { ...config, audioCapabilities: audio.filter((c) => !dolby.test(c && c.contentType)) };
-      });
-      if (configs && configs.length && !kept.length) {
-        return Promise.reject(new DOMException(
-          'Unsupported keySystem or supportedConfigurations.', 'NotSupportedError',
-        ));
-      }
-      return requestAccess.call(this, keySystem, kept);
-    };
+    if (typeof requestAccess === 'function') {
+      Navigator.prototype.requestMediaKeySystemAccess = function (keySystem, configs) {
+        const kept = Array.from(configs || []).filter((config) => {
+          const audio = config && config.audioCapabilities;
+          if (!audio || audio.length === 0) return true;
+          return audio.some((c) => !dolby.test(c && c.contentType));
+        }).map((config) => {
+          const audio = config && config.audioCapabilities;
+          if (!audio || audio.length === 0) return config;
+          return { ...config, audioCapabilities: audio.filter((c) => !dolby.test(c && c.contentType)) };
+        });
+        if (configs && configs.length && !kept.length) {
+          return Promise.reject(new DOMException(
+            'Unsupported keySystem or supportedConfigurations.', 'NotSupportedError',
+          ));
+        }
+        return requestAccess.call(this, keySystem, kept);
+      };
+    }
   })()`);
 }
 
@@ -107,41 +122,63 @@ if (identity) {
       def('vendor', '');
     })()`);
   } else {
+    // Chrome: the brand lists, full version and platform come from services.js, where the
+    // Sec-CH-UA headers are built from the same values (views.js), so wire and JS cannot differ.
+    //
+    // The getters are replaced on NavigatorUAData.prototype rather than navigator.userAgentData
+    // being swapped for a plain object. A stand-in object is easy to spot — it is not a
+    // NavigatorUAData, its methods are not on the prototype, and it has none of the hints a real
+    // one answers — whereas this leaves the browser's own object in place and changes only what
+    // it says. The interface exists only in secure contexts, as in Chrome, so an http page or
+    // frame (which has no navigator.userAgentData at all) is left exactly as it is.
     webFrame.executeJavaScript(`(() => {
-      const major = ${JSON.stringify(String(identity.chromeMajor))};
-      const brands = [
-        { brand: 'Not;A=Brand', version: '8' },
-        { brand: 'Chromium', version: major },
-        { brand: 'Google Chrome', version: major },
-      ];
-      const fullVersion = major + '.0.0.0';
-      const low = { brands, mobile: false, platform: ${JSON.stringify(identity.chPlatform)} };
-
+      if (typeof NavigatorUAData === 'undefined') return;
+      const freeze = (list) => Object.freeze(list.map((b) => Object.freeze({ ...b })));
+      const brands = freeze(${JSON.stringify(identity.brands || [])});
+      const fullVersionList = ${JSON.stringify(identity.fullVersionList || [])};
+      const platform = ${JSON.stringify(identity.chPlatform)};
+      const low = () => ({ brands: brands.map((b) => ({ ...b })), mobile: false, platform });
       const high = {
         architecture: ${JSON.stringify(identity.chArch)},
         bitness: ${JSON.stringify(identity.chBitness)},
-        fullVersionList: brands.map((b) => ({ brand: b.brand, version: fullVersion })),
+        formFactors: ['Desktop'],
+        fullVersionList,
         model: '',
         platformVersion: ${JSON.stringify(identity.chPlatformVersion)},
-        uaFullVersion: fullVersion,
-        ...low,
+        uaFullVersion: ${JSON.stringify(identity.uaFullVersion || '')},
+        wow64: false,
       };
+      const clone = (v) => (Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? { ...x } : x)) : v);
 
-      const data = {
-        ...low,
-        toJSON: () => ({ ...low }),
-        getHighEntropyValues: (hints) => Promise.resolve(
-          (hints || []).reduce((out, h) => {
-            if (h in high) out[h] = high[h];
-            return out;
-          }, { ...low }),
-        ),
-      };
-
-      Object.defineProperty(Navigator.prototype, 'userAgentData', {
-        get: () => data,
-        configurable: true,
-        enumerable: true,
+      const proto = NavigatorUAData.prototype;
+      const getter = (name, get) => Object.defineProperty(proto, name, {
+        get, configurable: true, enumerable: true,
+      });
+      getter('brands', () => brands);
+      getter('mobile', () => false);
+      getter('platform', () => platform);
+      Object.defineProperty(proto, 'getHighEntropyValues', {
+        value: function getHighEntropyValues(hints) {
+          let wanted;
+          try {
+            wanted = Array.from(hints);
+          } catch (e) {
+            return Promise.reject(new TypeError(
+              "Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': " +
+              'The provided value cannot be converted to a sequence.',
+            ));
+          }
+          const out = low();
+          for (const h of wanted) {
+            if (Object.prototype.hasOwnProperty.call(high, h)) out[h] = clone(high[h]);
+          }
+          return Promise.resolve(out);
+        },
+        configurable: true, enumerable: true, writable: true,
+      });
+      Object.defineProperty(proto, 'toJSON', {
+        value: function toJSON() { return low(); },
+        configurable: true, enumerable: true, writable: true,
       });
     })()`);
   }

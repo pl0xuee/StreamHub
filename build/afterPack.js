@@ -5,8 +5,10 @@
 // 1. Cookie encryption fuse. Without it Electron writes cookies — i.e. every service's login —
 //    to disk in plaintext; with it they go through the OS secret store (kwallet/gnome-libsecret
 //    on Linux, DPAPI on Windows), the way Chrome's do. It is a build-time switch baked into the
-//    binary, which is why it cannot simply be turned on from main.js. electron-builder 25 has no
-//    `electronFuses` option of its own, hence this hook.
+//    binary, which is why it cannot simply be turned on from main.js. electron-builder 26 does
+//    have an `electronFuses` option now, but it flips the fuses *after* afterPack has run — that
+//    is, after the VMP signing below, which would leave the signature covering a binary that no
+//    longer exists. So the flip stays here, where the order is ours to set.
 //
 // 2. VMP signing (Windows and macOS only). castLabs ECS bundles the Widevine CDM, but on Windows
 //    and macOS Widevine refuses to serve licenses in a packaged build unless the app is
@@ -46,6 +48,13 @@ exports.default = async function afterPack(context) {
     [FuseV1Options.EnableNodeCliInspectArguments]: false,
     // Only ever load the app from its asar, never from a loose app/ directory dropped beside it.
     [FuseV1Options.OnlyLoadAppFromAsar]: true,
+    // GrantFileProtocolExtraPrivileges is deliberately left on, and looks like it should not be:
+    // it gives file:// pages privileges a browser never would, and the sidebar, the offline page
+    // and the Jellyfin setup page are all file:// pages. But turning it off was tried on a
+    // packaged build, and the sidebar does not load at all — loadFile() into app.asar comes back
+    // ERR_FILE_NOT_FOUND, because reading out of the asar is one of the privileges it withdraws.
+    // The way to get it off is to serve the UI from a custom app:// scheme registered with
+    // protocol.handle, and then flip it here — not before.
   });
 
   // eslint-disable-next-line no-console

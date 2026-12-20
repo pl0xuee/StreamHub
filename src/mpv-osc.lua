@@ -34,6 +34,7 @@
 
 local mp = require 'mp'
 local msg = require 'mp.msg'
+local utils = require 'mp.utils'
 
 -- ---------------------------------------------------------------------------------------------
 -- Palette
@@ -170,10 +171,15 @@ local SKIP = 10
 local FIT_ORDER = { 'labels', 'next_label', 'volume', 'playlist', 'chapters', 'skip', 'clocks' }
 
 -- The next-episode button. Which episode that is comes from the app, not from mpv: StreamHub hands
--- mpv one file at a time, and the queue it is part of lives in the Jellyfin page. The app puts it
--- in user-data/streamhub/next as { title = 'S1:E5 · Name', autoplay = true|false }, and the button
--- only says where it goes. Pressing it asks the app, which asks the page to move the queue on.
-local NEXT_PROP = 'user-data/streamhub/next'
+-- mpv one file at a time, and the queue it is part of lives in the Jellyfin page. The app sends it
+-- as a script message, `streamhub-next-info` with { "title": "S1:E5 · Name", "autoplay": bool } in
+-- JSON (an empty object for "nothing next"), and the button only says where it goes. Pressing it
+-- asks the app, which asks the page to move the queue on.
+--
+-- A message rather than the user-data/streamhub/next property it used to be: user-data only exists
+-- from mpv 0.36, and the mpv a Debian or Ubuntu user gets from apt is older than that. There the
+-- property write failed without a word and the button and the up-next card simply never appeared.
+local NEXT_MESSAGE = 'streamhub-next-info'
 local NEXT_LABEL = 'Next episode'
 -- How long before the end the bar comes back on its own to say the next episode is about to start.
 -- Without it a film runs out and the next one begins with nothing on screen having said so.
@@ -378,12 +384,32 @@ end
 
 local ruler = nil
 local measured = {}
+local measured_count = 0
+-- Where the cache is thrown away and started again. mpv stays up for a whole evening of episodes,
+-- and the hover timestamp alone is a new string for nearly every position the pointer crosses the
+-- seek bar at — kept forever, that is a table that only grows. A few hundred is every string a
+-- frame actually reuses many times over, and starting again costs one render per string.
+local MEASURED_MAX = 500
+
+local function forget_measurements()
+  measured = {}
+  measured_count = 0
+end
 
 local function text_width(str, tags, res_x, res_y)
   if str == '' then return 0 end
+  -- Numbers set in the mono face are measured by their shape rather than their value: every digit
+  -- in a monospaced face is as wide as every other, so 1:23:45 and 0:00:00 are the same width, and
+  -- the clocks — a new string every second — and the hover timestamp all land on one entry each
+  -- instead of a fresh libass render per value. Only for that face: in a proportional one a 1 is
+  -- narrower than a 0, and measuring by template would lay the clocks out a little wrong.
+  if tags:find('\\fn' .. FONT_MONO, 1, true) then
+    str = str:gsub('%d', '0')
+  end
   local key = string.format('%d\0%s\0%s', res_x, tags, str)
   local hit = measured[key]
   if hit then return hit end
+  if measured_count >= MEASURED_MAX then forget_measurements() end
   -- Only reached if the measuring command fails: half an em per character is wrong, but it is
   -- wrong by a little rather than laying every element out at zero width.
   local width = #str * 0.5 * (tonumber(tags:match('\\fs([%d%.]+)')) or 12)
@@ -401,6 +427,7 @@ local function text_width(str, tags, res_x, res_y)
     end
   end
   measured[key] = width
+  measured_count = measured_count + 1
   return width
 end
 
@@ -534,9 +561,12 @@ local function toast(text)
   toast_until = mp.get_time() + TOAST_FOR
 end
 
+-- What the app last said comes after this file, as it said it. See NEXT_MESSAGE.
+local next_info = nil
+
 -- What the app says comes after this file, or nil when nothing does.
 local function next_episode()
-  local n = mp.get_property_native(NEXT_PROP)
+  local n = next_info
   if type(n) ~= 'table' or type(n.title) ~= 'string' or n.title == '' then return nil end
   return n
 end
@@ -568,17 +598,30 @@ local function play_next()
   mp.commandv('script-message', 'streamhub-next')
 end
 
+-- What a click or a key on a control does. Defined with the rest of the input handling further
+-- down; declared here because the menu's keys below have to be able to press a row.
+local activate
+
 -- Opening and closing a track menu.
 --
--- Two keys are taken for as long as one is open and given straight back afterwards. The wheel is
--- how a list longer than the window is read, and Escape is how every menu anywhere is dismissed —
--- but Escape is also how StreamHub leaves a film, so it is only borrowed while there is a menu to
--- dismiss. Bound the forced way: at the top of a list of twenty-seven subtitles, the wheel must
--- scroll the list rather than reach mpv's own bindings underneath it.
+-- Keys are taken for as long as one is open and given straight back afterwards. The wheel is how a
+-- list longer than the window is read, and the arrows, Home, End and Enter are how it is read and
+-- picked from without a mouse — mpv has the keyboard for as long as a film is up, so a menu only a
+-- pointer can use is a subtitle track a keyboard-only user cannot choose. Bound the forced way: at
+-- the top of a list of twenty-seven subtitles, the wheel must scroll the list rather than reach
+-- mpv's own bindings underneath it, and Up must move through it rather than seek a minute.
+--
+-- Escape is not among them. It is bound once, for good, further down (see leave()), and closes an
+-- open menu before it does anything else; a second binding here only competed with that one.
 local MENU_KEYS = {
-  esc = 'streamhub-osc-menu-esc',
   up = 'streamhub-osc-menu-up',
   down = 'streamhub-osc-menu-down',
+  key_up = 'streamhub-osc-menu-key-up',
+  key_down = 'streamhub-osc-menu-key-down',
+  home = 'streamhub-osc-menu-home',
+  last = 'streamhub-osc-menu-end',
+  enter = 'streamhub-osc-menu-enter',
+  kp_enter = 'streamhub-osc-menu-kp-enter',
 }
 
 local function close_menu()
@@ -595,6 +638,49 @@ local function scroll_menu(by)
   last_input = mp.get_time()
 end
 
+-- Move the keyboard's place in the list. `to` is a row number, or 'first'/'last'; `by` a step from
+-- where it is. The first press starts from the track that is playing — that is where the eye
+-- already is in the list, and the lit row is what an arrow should be read as moving away from.
+-- The rows are the ones the last layout built (see layout()), which is what is on screen.
+local function focus_menu(by, to)
+  if not menu or not menu.rows or #menu.rows == 0 then return end
+  local n = #menu.rows
+  local at = menu.focus
+  if not at then
+    for i, r in ipairs(menu.rows) do
+      if r.on then at = i end
+    end
+    at = at or 1
+    -- The first arrow only puts the mark on the current track; a second moves it.
+    if by then by = 0 end
+  end
+  if to == 'first' then
+    at = 1
+  elseif to == 'last' then
+    at = n
+  elseif by then
+    at = at + by
+  end
+  menu.focus = clamp(at, 1, n)
+  -- Brought into view at the next layout, which knows where the rows are.
+  menu.reveal = true
+  last_input = mp.get_time()
+end
+
+-- Enter on the marked row: exactly what a click on it does.
+local function pick_menu()
+  if not menu or not menu.rows or not menu.focus then
+    focus_menu(0)
+    return
+  end
+  local row = menu.rows[menu.focus]
+  if not row or not activate then return end
+  -- Caught here, because guard() is not defined this high up and an error escaping a key binding
+  -- takes the whole controller down with it.
+  local ok, err = pcall(activate, 'track:' .. menu.kind .. ':' .. row.value)
+  if not ok then msg.error(tostring(err)) end
+end
+
 local function open_menu(kind)
   if menu and menu.kind == kind then
     close_menu()
@@ -603,9 +689,17 @@ local function open_menu(kind)
   close_menu()
   menu = { kind = kind, scroll = 0 }
   last_input = mp.get_time()
-  mp.add_forced_key_binding('ESC', MENU_KEYS.esc, function() close_menu() end)
-  mp.add_forced_key_binding('WHEEL_UP', MENU_KEYS.up, function() scroll_menu(-56) end)
-  mp.add_forced_key_binding('WHEEL_DOWN', MENU_KEYS.down, function() scroll_menu(56) end)
+  local function bind(key, name, fn, repeatable)
+    mp.add_forced_key_binding(key, name, fn, repeatable and { repeatable = true } or nil)
+  end
+  bind('WHEEL_UP', MENU_KEYS.up, function() scroll_menu(-56) end)
+  bind('WHEEL_DOWN', MENU_KEYS.down, function() scroll_menu(56) end)
+  bind('UP', MENU_KEYS.key_up, function() focus_menu(-1) end, true)
+  bind('DOWN', MENU_KEYS.key_down, function() focus_menu(1) end, true)
+  bind('HOME', MENU_KEYS.home, function() focus_menu(nil, 'first') end)
+  bind('END', MENU_KEYS.last, function() focus_menu(nil, 'last') end)
+  bind('ENTER', MENU_KEYS.enter, pick_menu)
+  bind('KP_ENTER', MENU_KEYS.kp_enter, pick_menu)
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -717,11 +811,22 @@ end
 -- When the film will be over if it is left to play, in the clock on the wall. Jellyfin's own page
 -- says this beside the film's name, and once the film has started it is the more useful of the two
 -- clocks to anyone deciding whether there is time for another.
+--
+-- In the clock the user reads, which the app works out from their locale and passes in as
+-- `streamhub-clock` (24h or 12h; see src/mpv.js). mpv itself has no idea: os.date's %p is whatever
+-- the C library's locale says, which under mpv is often none at all, and that left an ambiguous
+-- "9:42" — while everyone who reads a 24-hour clock was shown "9:42 PM". So the hours are worked
+-- out here rather than handed to strftime, and AM/PM is spelled out by hand.
+local CLOCK_24H = mp.get_opt('streamhub-clock') == '24h'
+
 local function ends_at(remaining)
   local speed = mp.get_property_number('speed') or 1
   if speed <= 0 then return nil end
-  local at = os.date('%I:%M %p', math.floor(os.time() + remaining / speed))
-  return (at:gsub('^0', ''))
+  local t = os.date('*t', math.floor(os.time() + remaining / speed))
+  if CLOCK_24H then return string.format('%02d:%02d', t.hour, t.min) end
+  local h = t.hour % 12
+  if h == 0 then h = 12 end
+  return string.format('%d:%02d %s', h, t.min, t.hour < 12 and 'AM' or 'PM')
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -1054,6 +1159,21 @@ local function layout()
     local mh = math.min(content, bottom - m, H * 0.62)
     local view_y = bottom - mh + head_h + pad
     local view_h = mh - head_h - 2 * pad - foot_h
+    -- Kept for the keyboard (see focus_menu), which moves through what is on screen. A track list
+    -- that changed under it — a subtitle file arriving — can leave the mark past the end.
+    menu.rows = rows
+    if menu.focus then menu.focus = clamp(menu.focus, 1, #rows) end
+    -- Scrolled so the row the keyboard just moved to is in view, and only then: the wheel is free
+    -- to scroll the mark out of sight, the way it is in any list.
+    if menu.focus and menu.reveal then
+      local top_of = (menu.focus - 1) * row_h
+      if top_of < menu.scroll then
+        menu.scroll = top_of
+      elseif top_of + row_h > menu.scroll + view_h then
+        menu.scroll = top_of + row_h - view_h
+      end
+    end
+    menu.reveal = false
     menu.scroll = clamp(menu.scroll, 0, math.max(0, #rows * row_h - view_h))
 
     -- Centred over the pill that opened it, and kept inside the row's span.
@@ -1061,7 +1181,7 @@ local function layout()
     local mx = clamp(cx - mw / 2, L.inner_x, L.inner_x + L.inner_w - mw)
     L.menu = {
       kind = menu.kind, x = mx, y = bottom - mh, w = mw, h = mh,
-      rows = rows, row_h = row_h, pad = pad, head_h = head_h,
+      rows = rows, row_h = row_h, pad = pad, head_h = head_h, focus = menu.focus,
       view_y = view_y, view_h = view_h, scroll = menu.scroll,
       scrollable = #rows * row_h > view_h + 0.5,
     }
@@ -1387,9 +1507,11 @@ local function draw_menu(out, L, hovered_id)
     '\\clip(%d, %s)', DRAW_SCALE_TAG, rect(m.x, m.view_y, m.w, m.view_h)
   )
   local check_box = D.icon * s
-  for _, row in ipairs(m.rows) do
+  for i, row in ipairs(m.rows) do
     if row.y + m.row_h > m.view_y - m.row_h and row.y < m.view_y + m.view_h + m.row_h then
-      local on = hovered_id == 'track:' .. m.kind .. ':' .. row.value
+      -- The keyboard's place in the list wears the same wash as the pointer's: both are "this is
+      -- the row Enter or a click would pick".
+      local on = hovered_id == 'track:' .. m.kind .. ':' .. row.value or m.focus == i
       -- The playing track sits in a lit row with a tick, because a list where the current entry
       -- is only a slightly brighter grey is a list you have to read twice.
       if row.on then
@@ -1862,13 +1984,40 @@ local function ease(t)
   return 1 - (1 - t) * (1 - t)
 end
 
+-- The up-next card's "Watch credits", from the keyboard. Its other answer already has a key — N,
+-- the next episode — and this one had none, so a keyboard-only user could only let the countdown
+-- run out. K, for keep watching: neither mpv's own keys nor the app's (src/mpv.js) use it.
+--
+-- Held only while the card is actually on screen, and given back the moment it goes, so the key
+-- means nothing the rest of the time rather than quietly dismissing a card nobody can see.
+local CARD_KEY = 'streamhub-osc-card-credits'
+local card_key_bound = false
+
+local function sync_card_key(on)
+  if on == card_key_bound then return end
+  card_key_bound = on
+  if on then
+    mp.add_forced_key_binding('k', CARD_KEY, function()
+      card_dismissed = true
+      last_input = mp.get_time()
+    end)
+  else
+    mp.remove_key_binding(CARD_KEY)
+  end
+end
+
 local function render()
-  if not shown then return end
+  if not shown then
+    sync_card_key(false)
+    return
+  end
   local L = layout()
   if not L then
+    sync_card_key(false)
     if overlay then overlay:remove() end
     return
   end
+  sync_card_key(L.card ~= nil)
   if not overlay then
     overlay = mp.create_osd_overlay('ass-events')
   end
@@ -2029,7 +2178,7 @@ local function skip(by)
   mp.commandv('seek', to, 'absolute+exact')
 end
 
-local function activate(id)
+function activate(id) -- the local declared above the menus
   if id == 'play' or id == 'big-play' then
     mp.commandv('cycle', 'pause')
   elseif id == 'skip-back' then
@@ -2217,12 +2366,20 @@ mp.observe_property('mouse-pos', 'native', on_mouse)
 -- gone: these are all things the user just did, or things they are waiting to see.
 for _, name in ipairs({
   'mute', 'volume', 'track-list', 'aid', 'sid', 'fullscreen',
-  'playlist-count', 'paused-for-cache', NEXT_PROP,
+  'playlist-count', 'paused-for-cache',
 }) do
   mp.observe_property(name, 'native', guard(function()
     if shown then render() else wake() end
   end))
 end
+
+-- What comes next, from the app (see NEXT_MESSAGE). Anything that is not an object with a title
+-- is "nothing next" — including JSON that did not parse, which is not something to guess at.
+mp.register_script_message(NEXT_MESSAGE, guard(function(json)
+  local parsed = type(json) == 'string' and utils.parse_json(json) or nil
+  next_info = type(parsed) == 'table' and parsed or nil
+  if shown then render() else wake() end
+end))
 -- These only redraw. A chapter changing is the film playing on, not anything the user did — waking
 -- the bar for it would darken the picture under the title card at every chapter of every film.
 -- Stepping chapters from the bar wakes it through the click anyway.
@@ -2247,8 +2404,8 @@ mp.observe_property('pause', 'bool', guard(function(_, paused)
 end))
 
 -- Subtitle timing, however it was changed — the timing row, or the z and x keys. The keys are
--- rebound without mpv's own on-screen message (see src/mpv.js), which landed in the corner the
--- title card now occupies, so this toast is their feedback too. Said in words rather than as a
+-- rebound without mpv's own on-screen message (at the end of this file), which landed in the
+-- corner the title card now occupies, so this toast is their feedback too. Said in words rather than as a
 -- signed number, because "+0.3" does not tell anyone which way the subtitles went.
 --
 -- Not while the subtitle menu is open: the readout in it already says it, and the toast would sit
@@ -2306,12 +2463,80 @@ mp.register_event('shutdown', guard(function()
   -- Hand back what was borrowed: the window's own dragging, and the keys an open menu took.
   suppress_window_drag(false)
   close_menu()
+  sync_card_key(false)
 end))
+
+-- The new file's clocks and titles are new strings; the last one's are not coming back.
+mp.register_event('file-loaded', guard(forget_measurements))
 
 mp.add_forced_key_binding('MBTN_LEFT', 'streamhub-osc-click', on_click, { complex = true })
 
+-- The ways out: Escape and q, which are what a person reaches for, and the rest of mpv's own —
+-- Q, the remote's STOP and POWER, and closing mpv's window when it has one of its own (Wayland).
+--
+-- Out of what depends on where you are. A menu that is open goes first, the way Escape dismisses a
+-- menu anywhere; otherwise the app is asked (see player.js), which leaves fullscreen first and only
+-- then goes back to the library, with mpv left running and idle. Left as mpv has them, q and STOP
+-- end the process, Q writes a resume file into the user's own mpv state, and Escape only leaves
+-- fullscreen.
+--
+-- Bound here, once, rather than only over the IPC socket the way src/mpv.js does it: the `keybind`
+-- command that does that only exists from mpv 0.37 on, and the mpv apt gives a Debian or Ubuntu user
+-- is older. There it failed without a word and every one of these went back to meaning quit. A
+-- script's forced binding works on any mpv this script runs in, and wins over the socket's where
+-- both exist, so there is still exactly one answer to each key. The keys that end things outright
+-- never stop at a menu: closing the window means closing the window.
+local function leave(through_menu)
+  return guard(function()
+    if through_menu and menu then
+      close_menu()
+      wake()
+      return
+    end
+    mp.commandv('script-message', 'streamhub-escape')
+  end)
+end
+for _, key in ipairs({ 'ESC', 'q', 'Q' }) do
+  mp.add_forced_key_binding(key, 'streamhub-osc-leave-' .. key, leave(true))
+end
+for _, key in ipairs({ 'STOP', 'POWER', 'CLOSE_WIN' }) do
+  mp.add_forced_key_binding(key, 'streamhub-osc-leave-' .. key, leave(false))
+end
+
+-- The keys that change subtitle timing and volume, made quiet. They do what mpv's own do, without
+-- mpv's line of text in the top-left corner — that landed on the film's title card, and this
+-- controller answers them itself (the toast for the timing, the bar for the volume). Here for the
+-- same reason as the ways out above: an mpv too old for the socket's `keybind` left them loud.
+for i, k in ipairs({
+  { 'z', 'no-osd add sub-delay -0.1' },
+  { 'Z', 'no-osd add sub-delay +0.1' },
+  { 'x', 'no-osd add sub-delay +0.1' },
+  { '9', 'no-osd add volume -2' },
+  { '0', 'no-osd add volume 2' },
+  { '/', 'no-osd add volume -2' },
+  { '*', 'no-osd add volume 2' },
+  { 'm', 'no-osd cycle mute', false },
+}) do
+  -- Named by number rather than by key: a binding's name ends up in a `script-binding script/name`
+  -- command, and a name that is itself '/' is not one to trust that parsing with.
+  -- Held down, the steps repeat; mute does not, or holding m would flicker the sound on and off.
+  mp.add_key_binding(k[1], 'streamhub-osc-quiet-' .. i, function() mp.command(k[2]) end,
+    { repeatable = k[3] ~= false })
+end
+
 -- N for the next episode, as most players with a queue have it.
 mp.add_key_binding('N', 'streamhub-next-episode', guard(play_next))
+
+-- The track menus from the keyboard: a for audio, c for captions. Without these the lists could only
+-- be opened with a pointer, and the arrows and Enter that work inside them (see open_menu) were no
+-- use to anyone without one. Neither key means anything in mpv's own bindings or the app's.
+for _, k in ipairs({ { 'a', 'audio' }, { 'c', 'sub' } }) do
+  mp.add_key_binding(k[1], 'streamhub-osc-menu-' .. k[2], guard(function()
+    if mp.get_property_bool('idle-active') then return end
+    open_menu(k[2])
+    wake()
+  end))
+end
 
 -- Double-click. mpv makes one out of any two presses close together, whatever they landed on, and
 -- its default binding for it is fullscreen — so two quick presses of a skip button, or of the

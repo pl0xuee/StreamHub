@@ -16,6 +16,7 @@ const formEl = document.getElementById('form');
 const inputEl = document.getElementById('address');
 const connectEl = document.getElementById('connect');
 const anywayEl = document.getElementById('anyway');
+const keepEl = document.getElementById('keep');
 const statusEl = document.getElementById('status');
 
 // Wear the service's own name and colour — the same initial-on-colour mark the sidebar draws,
@@ -52,6 +53,7 @@ async function save(url) {
   if (saved !== false) return;
   checking = false;
   connectEl.disabled = false;
+  syncKeep();
   setStatus('StreamHub could not use that address. Check it and try again.', 'bad');
   inputEl.focus();
 }
@@ -83,6 +85,7 @@ formEl.addEventListener('submit', async (e) => {
   checking = true;
   connectEl.disabled = true;
   anywayEl.hidden = true;
+  keepEl.hidden = true;
   unverified = '';
   setStatus('Looking for a server there…', 'busy');
 
@@ -104,6 +107,7 @@ formEl.addEventListener('submit', async (e) => {
 
   checking = false;
   connectEl.disabled = false;
+  syncKeep();
   setStatus((result && result.error) || 'Could not reach that address.', 'bad');
   // A server can be perfectly reachable and still not answer the check — behind an auth proxy,
   // or an older version. Let the user overrule us, as long as what they typed was an address
@@ -112,6 +116,25 @@ formEl.addEventListener('submit', async (e) => {
     unverified = result.url;
     anywayEl.hidden = false;
   }
+});
+
+// Changing the server sends the view here at once, clearing the old address on the way — so
+// without this, someone who only wanted to see which server they were on would have to connect to
+// it all over again, and sit through the check failing if it happened to be down just then. That
+// address was accepted once already; it goes straight back without being asked about again.
+if (previousUrl && window.setup) {
+  keepEl.textContent = `Keep ${previousUrl}`;
+  keepEl.hidden = false;
+}
+
+keepEl.addEventListener('click', () => {
+  if (checking || !previousUrl || !window.setup) return;
+  checking = true;
+  connectEl.disabled = true;
+  anywayEl.hidden = true;
+  keepEl.hidden = true;
+  setStatus(`Going back to ${previousUrl}…`, 'busy');
+  save(previousUrl);
 });
 
 anywayEl.addEventListener('click', () => {
@@ -123,9 +146,18 @@ anywayEl.addEventListener('click', () => {
   save(unverified);
 });
 
+// "Keep" is offered only while the box still holds the old address, or is empty: once something
+// else has been typed, the user is clearly going somewhere new, and a second way to submit beside
+// Connect would only be a way to throw that typing away by accident.
+function syncKeep() {
+  const typed = inputEl.value.trim();
+  keepEl.hidden = !previousUrl || !window.setup || (typed !== '' && typed !== previousUrl);
+}
+
 // Typing again after a failure clears the verdict — it applies to the old address, not this one.
 inputEl.addEventListener('input', () => {
   if (checking) return;
   anywayEl.hidden = true;
+  syncKeep();
   setStatus('');
 });

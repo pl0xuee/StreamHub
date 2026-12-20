@@ -210,6 +210,12 @@ class AdBlocker {
       const fromCache = blocker !== null;
       if (!blocker) blocker = await downloadEngine();
       await this.prepare(blocker, !fromCache);
+      // A refresh can finish while this load is still running — "Update filters" clicked during
+      // the first download — and it has already attached every session to its own engine. Taking
+      // the blocker over from under it would leave those sessions on an engine nothing tracks any
+      // more, which no detach could then reach: switching blocking off would stop working until
+      // a restart. The newer engine wins; this one is simply dropped.
+      if (this.blocker) return this.blocker;
       this.blocker = blocker;
       this.error = null;
       if (fromCache && stale) {
@@ -424,6 +430,9 @@ class AdBlocker {
   async refresh() {
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
+      // Let a first load finish before starting. Otherwise the two race to set the engine, and
+      // whichever lands second decides which one the sessions are left attached to.
+      if (this.loading) await this.loading.catch(() => {});
       try {
         const next = await downloadEngine();
         await this.prepare(next, true);

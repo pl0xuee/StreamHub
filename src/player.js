@@ -64,12 +64,34 @@ function hyprctl(args) {
  * Emits:
  *   'active'   (bool)                 — playback started / finished, for the chrome and the
  *                                       sleep inhibitor
- *   'position' ({ positionSeconds, durationSeconds, paused }) — every second, for the page
+ *   'position' ({ positionSeconds, durationSeconds, paused, volume, muted }) — every second, for
+ *                                       the page
  *   'progress' (same)                 — every ten seconds, for the server
+ *   'paused'   (bool, current)        — paused or resumed, at once rather than on the next tick
+ *   'next'     (current, completed)   — the user asked for the next episode
+ *   'tracks'   ({ audioIndex, subtitleIndex }, current) — mpv's own controls changed track; the
+ *                                       indices are Jellyfin's
  *   'finished' (reason)               — an item ended; 'eof' means it played to the end
  *   'fullscreen' (bool)               — mpv took the screen, or gave it back
  *   'error'    (Error)
  */
+// Sort mpv's end-file error into the three kinds the Jellyfin page can do something different
+// with. mpv's strings are the fixed texts of its error codes: 'loading failed' is the stream not
+// arriving (the server refused it, the network went away), the format and nothing-played ones are
+// a file mpv could not make sense of, and anything else is mpv itself.
+function endFileErrorCode(fileError) {
+  const text = String(fileError || '').toLowerCase();
+  if (text.includes('loading failed') || text.includes('network')) return 'network';
+  if (
+    text.includes('unrecognized file format') ||
+    text.includes('no audio or video data played') ||
+    text.includes('unsupported')
+  ) {
+    return 'decode';
+  }
+  return 'player';
+}
+
 class Player extends EventEmitter {
   /**
    * `paneBounds` is asked, on every layout, where the Jellyfin view currently sits inside the
@@ -107,9 +129,21 @@ class Player extends EventEmitter {
     this.current = null; // what is playing, for the progress reports
     this.progressTimer = null;
     this.tickTimer = null;
-    this.state = { positionSeconds: 0, durationSeconds: 0, paused: false };
+    // `volume` and `muted` are mpv's, as its own controls leave them: the page's mirror reads them
+    // out of the per-second position event, so a volume step from the page or a phone remote starts
+    // from where the slider in mpv really is rather than from where the page last set it.
+    this.state = {
+      positionSeconds: 0,
+      durationSeconds: 0,
+      paused: false,
+      volume: 100,
+      muted: false,
+    };
     // Stream selection asked for before the file was open; applied on 'file-loaded'.
     this.pendingTracks = null;
+    // Whether that selection has been made for the item now playing. Until it has, aid and sid
+    // changing is the file opening, not the user choosing — see reportTrack.
+    this.tracksSettled = false;
     // How much larger the real window turns out to be than the size we ask for. See calibrate().
     this.frameInset = { w: 0, h: 0 };
     // Held while a measurement is in flight, so two cannot correct for the same margin.
@@ -134,14 +168,25 @@ class Player extends EventEmitter {
     this.finishedEarly = false;
   }
 
-  // What the controls should offer as the next episode. Passed through to mpv as user-data, which
-  // the controls script reads; an empty map is "nothing next".
+  // What the controls should offer as the next episode. Passed through to mpv for the controls
+  // script to read; an empty object is "nothing next".
+  //
+  // As a script message, with the details in JSON, rather than the user-data/streamhub/next
+  // property it used to be: user-data only exists from mpv 0.36, and on the older mpv Debian and
+  // Ubuntu ship, writing it failed in silence and the button and the up-next card never appeared.
+  // Broadcast rather than addressed to the controls by name, because the name mpv gives a script
+  // is derived from its file name, and nothing else listens for this one.
   setNext(info) {
     const title = info && typeof info.title === 'string' ? info.title.trim().slice(0, 300) : '';
     this.next = title ? { title, autoplay: info.autoplay === true } : null;
-    if (this.mpv) {
-      this.mpv.setProperty('user-data/streamhub/next', this.next || {}).catch(() => {});
-    }
+    this.sendNext();
+  }
+
+  sendNext() {
+    if (!this.mpv) return Promise.resolve();
+    return this.mpv
+      .command('script-message', 'streamhub-next-info', JSON.stringify(this.next || {}))
+      .catch(() => {});
   }
 
   // The next episode is about to be loaded: keep mpv up through the stop that comes first.
@@ -262,10 +307,21 @@ class Player extends EventEmitter {
    * over it. So the request is honoured by putting the *app's* window into fullscreen, which the
    * player's window then follows through the ordinary layout path. Without this the button and
    * the key both appear to do nothing at all.
+   *
+   * Leaving is only ours to do if mpv was the one that took the screen. mpv reports every property
+   * it is asked to watch the moment it is asked, so each new mpv process opens with
+   * "fullscreen: no" — and with the user's F11 in force, obeying that dropped the app out of
+   * fullscreen as the first film started, and again after every restart of mpv. A screen mpv never
+   * took is the user's, and mpv saying it is not fullscreen only re-places the picture. `force` is
+   * for the one caller that means to end the user's fullscreen as well: Escape (see wireMpv).
    */
-  setFullscreen(on) {
+  setFullscreen(on, { force = false } = {}) {
     if (!this.baseWindow || this.baseWindow.isDestroyed()) return;
     const owned = this.ownsFullscreen;
+    if (!on && !owned && !force) {
+      this.layout();
+      return;
+    }
     this.ownsFullscreen = on;
     if (owned !== on) this.emit('fullscreen', on);
     // Already in the state asked for — F11 got there first, say. The window needs nothing, but the
@@ -664,6 +720,8 @@ class Player extends EventEmitter {
         mpv.removeAllListeners();
         await mpv.stop().catch(() => {});
         host.hide();
+        // mpv itself would not start: nothing about the item or the network, so a player failure.
+        if (err && typeof err === 'object' && !err.code) err.code = 'player';
         this.emit('error', err);
         return false;
       } finally {
@@ -683,7 +741,14 @@ class Player extends EventEmitter {
     // Never null while something is loaded, metadata or not: isActive() and the hide reasons
     // both key off it.
     this.current = meta || {};
-    this.state = { positionSeconds: startSeconds, durationSeconds: 0, paused: false };
+    // The volume carries over: it is mpv's, and mpv stays up from one item to the next.
+    this.state = {
+      positionSeconds: startSeconds,
+      durationSeconds: 0,
+      paused: false,
+      volume: this.state.volume,
+      muted: this.state.muted,
+    };
     // Held until the file is open and mpv has a track list to match these against.
     this.pendingTracks = { audioIndex, subtitleIndex, externalSubtitles };
     // Jellyfin stream index -> the URL mpv was given for it. Set now, not when the files are
@@ -691,8 +756,16 @@ class Player extends EventEmitter {
     this.externalSubtitles = new Map(externalSubtitles.map((s) => [s.index, s.url]));
     // And how Jellyfin numbers the rest. See trackIdForStreamIndex.
     this.streamLayout = Array.isArray(streams) ? streams : [];
-    if (title) await this.mpv.setProperty('force-media-title', title).catch(() => {});
-    await this.mpv.setProperty('user-data/streamhub/next', {}).catch(() => {});
+    // Track changes are not reported back until this item's own selection has been made. See
+    // reportTrack.
+    this.tracksSettled = false;
+    // Always set, a missing name included. mpv outlives the item, and force-media-title is a
+    // player-wide option, so an item with no Name went on showing the film before it in the title
+    // card. Empty is mpv's own "not forced", which falls back to the file's own title.
+    await this.mpv
+      .setProperty('force-media-title', title ? String(title) : '')
+      .catch(() => {});
+    await this.sendNext();
 
     // If the file will not open, put the window away again.
     //
@@ -710,6 +783,7 @@ class Player extends EventEmitter {
       this.current = null;
       this.pendingTracks = null;
       if (this.host && !this.host.isDestroyed()) this.host.hide();
+      if (err && typeof err === 'object' && !err.code) err.code = 'player';
       this.emit('error', err);
       return false;
     }
@@ -777,12 +851,83 @@ class Player extends EventEmitter {
     return match ? match.id : null;
   }
 
+  /**
+   * The other way round: which Jellyfin stream index an mpv track is. The inverse of
+   * trackIdForStreamIndex, by the same reasoning — a sidecar file by the URL it was loaded from,
+   * anything in the container by its place among the file's own tracks of its kind.
+   *
+   * `value` is aid or sid as mpv reports it: a track id, or false for none. None is -1 for
+   * subtitles, Jellyfin's own word for "off"; audio has no such word, so it maps to nothing. So does
+   * anything the mapping cannot place, and the caller then leaves the index as it was rather than
+   * report a confident guess.
+   */
+  async streamIndexForTrack(type, value) {
+    if (value === false || value === 'no') return type === 'sub' ? -1 : null;
+    const id = Number(value);
+    if (!this.mpv || !Number.isInteger(id) || id < 1) return null;
+    const list = await this.mpv.getProperty('track-list').catch(() => null);
+    if (!Array.isArray(list)) return null;
+    const track = list.find((t) => t && t.type === type && t.id === id);
+    if (!track) return null;
+    if (track.external) {
+      if (type !== 'sub' || !this.externalSubtitles) return null;
+      for (const [index, url] of this.externalSubtitles) {
+        if (url === track['external-filename']) return index;
+      }
+      return null;
+    }
+    const layout = (this.streamLayout || []).filter((s) => s.type === type);
+    if (layout.length) {
+      const own = layout.filter((s) => !s.external).sort((a, b) => a.index - b.index);
+      const tracks = list
+        .filter((t) => t && t.type === type && !t.external)
+        .sort((a, b) => (a['ff-index'] ?? a.id) - (b['ff-index'] ?? b.id));
+      const position = tracks.findIndex((t) => t.id === id);
+      return position >= 0 && own[position] ? own[position].index : null;
+    }
+    return Number.isInteger(track['ff-index']) ? track['ff-index'] : null;
+  }
+
+  /**
+   * mpv changed track on its own account — the controls' AUDIO and SUBS menus, or mpv's own keys
+   * (#, j, v). Remember it on the item, so the progress reports name what is actually playing and
+   * Jellyfin's "remember my audio and subtitle choice" learns the right one; and tell the page, so
+   * jellyfin-web's own track menu shows it.
+   *
+   * Not until this item's own selection has been made (see applyPendingTracks): until then aid and
+   * sid moving is the file opening, and reporting it would be reporting the server's choice back to
+   * itself, or worse, mpv's default in the moment before that choice was applied.
+   */
+  async reportTrack(type, value) {
+    const item = this.current;
+    if (!item || !this.tracksSettled) return;
+    const index = await this.streamIndexForTrack(type, value);
+    // The item may have moved on while the track list was being read.
+    if (index === null || item !== this.current) return;
+    const key = type === 'audio' ? 'audioIndex' : 'subtitleIndex';
+    if (item[key] === index) return; // the page asked for this one; it already knows
+    item[key] = index;
+    this.emit('tracks', { audioIndex: item.audioIndex, subtitleIndex: item.subtitleIndex }, item);
+  }
+
   // Apply the audio and subtitle streams jellyfin-web asked for. Deferred until the file is
   // open, because until then there is no track list to match against.
   async applyPendingTracks() {
     const pending = this.pendingTracks;
     this.pendingTracks = null;
-    if (!pending || !this.mpv) return;
+    const item = this.current;
+    try {
+      if (pending && this.mpv) await this.selectTracks(pending);
+    } finally {
+      // From here on a change of track is somebody's choice, and is reported. Only for the item
+      // this was run for: a newer play has its own selection still to make.
+      if (item && item === this.current) this.tracksSettled = true;
+    }
+  }
+
+  // The selection itself. Split out so applyPendingTracks can mark the item settled however this
+  // ends — a track that will not load must not leave every later change unreported.
+  async selectTracks(pending) {
 
     // Sidecar subtitle files first, so they are in the track list to be matched below. 'auto'
     // adds without selecting; which subtitle shows is decided below, the same as for any other.
@@ -850,6 +995,14 @@ class Player extends EventEmitter {
         // controls, so pausing there is invisible to the Jellyfin page otherwise, and its own
         // transport goes on claiming the item is playing.
         if (changed && this.current) this.emit('paused', paused, this.current);
+      } else if (name === 'volume' && typeof value === 'number') {
+        // mpv's volume runs to volume-max (130 by default); the page's mirror tops out at 100 and
+        // treats anything above it as a number to step down from. Whole numbers, as the page has it.
+        this.state.volume = Math.round(Math.max(0, Math.min(100, value)));
+      } else if (name === 'mute') {
+        this.state.muted = Boolean(value);
+      } else if (name === 'aid' || name === 'sid') {
+        this.reportTrack(name === 'aid' ? 'audio' : 'sub', value).catch(() => {});
       } else if (name === 'fullscreen') {
         // Only for a film inside the app. In a window of its own (Wayland) mpv's fullscreen is
         // that window's, and it starts fullscreen — following it here put the app's own window
@@ -860,7 +1013,7 @@ class Player extends EventEmitter {
 
     // 'eof' is the only reason that means "played to the end" — 'stop' is us replacing the
     // file, and mpv never latches eof-reached under --keep-open=no. See src/mpv.js.
-    this.mpv.on('end-file', (reason) => {
+    this.mpv.on('end-file', (reason, fileError) => {
       this.emit('finished', reason, this.current);
       // 'stop' is us — stopping deliberately, or replacing the file with the next item — and the
       // caller that asked for it is responsible for what happens next.
@@ -873,7 +1026,9 @@ class Player extends EventEmitter {
       // which by definition never arrived.
       if (reason === 'eof' || reason === 'error') {
         if (reason === 'error') {
-          this.emit('error', new Error('mpv could not play this item'));
+          const err = new Error('mpv could not play this item');
+          err.code = endFileErrorCode(fileError);
+          this.emit('error', err);
         }
         this.endReason = reason;
         // Played to the end with an episode queued to follow it: the page is about to ask for that
@@ -897,23 +1052,9 @@ class Player extends EventEmitter {
     // else. Stopping leaves mpv running and idle, so the next episode starts without paying to
     // spawn it again.
     this.mpv.on('client-message', (name) => {
-      // The controls' next-episode button, or N. Which episode that is lives in the page's queue,
-      // so the request goes there (main forwards it); the window is kept for the stop it causes.
+      // The controls' next-episode button, or N. See playNext.
       if (name === 'streamhub-next') {
-        if (!this.current || !this.next || Date.now() < this.advancingUntil) return;
-        this.advancingUntil = Date.now() + 5000;
-        // Past three quarters of the way through, skipping is skipping the credits: the episode is
-        // done, and both stop reports (ours and the page's) say so by reporting its end. Earlier
-        // than that it is skipping an episode, and its real position is kept as the resume point —
-        // marking it watched there left it both ticked off and in Continue Watching.
-        const { positionSeconds: pos, durationSeconds: dur } = this.state;
-        const completed = dur > 0 && pos / dur >= 0.75;
-        if (completed) {
-          this.finishedEarly = true;
-          this.state.positionSeconds = dur;
-        }
-        this.holdOpen();
-        this.emit('next', this.current, completed);
+        this.playNext();
         return;
       }
       if (name !== 'streamhub-escape') return;
@@ -925,7 +1066,9 @@ class Player extends EventEmitter {
         !this.baseWindow.isDestroyed() &&
         this.baseWindow.isFullScreen()
       ) {
-        this.setFullscreen(false);
+        // Forced: from fullscreen, Escape leaves it whoever entered it — the user's F11 included,
+        // which setFullscreen otherwise leaves alone when mpv merely reports it is not fullscreen.
+        this.setFullscreen(false, { force: true });
         if (this.mpv) this.mpv.setProperty('fullscreen', false).catch(() => {});
         return;
       }
@@ -933,6 +1076,31 @@ class Player extends EventEmitter {
     });
 
     this.mpv.on('error', (err) => this.emit('error', err));
+  }
+
+  /**
+   * Go to the next episode — the controls' button, N, and the desktop's "next track" (see
+   * src/mpris.js). Which episode that is lives in the page's queue, so the request goes there (main
+   * forwards it); the window is kept for the stop it causes. Returns whether there was one to go to,
+   * so a caller with something else to do instead (a seek, for MPRIS) knows to do it.
+   */
+  playNext() {
+    if (!this.current || !this.next) return false;
+    if (Date.now() < this.advancingUntil) return true; // already on its way; one press, one request
+    this.advancingUntil = Date.now() + 5000;
+    // Past three quarters of the way through, skipping is skipping the credits: the episode is
+    // done, and both stop reports (ours and the page's) say so by reporting its end. Earlier
+    // than that it is skipping an episode, and its real position is kept as the resume point —
+    // marking it watched there left it both ticked off and in Continue Watching.
+    const { positionSeconds: pos, durationSeconds: dur } = this.state;
+    const completed = dur > 0 && pos / dur >= 0.75;
+    if (completed) {
+      this.finishedEarly = true;
+      this.state.positionSeconds = dur;
+    }
+    this.holdOpen();
+    this.emit('next', this.current, completed);
+    return true;
   }
 
   startProgress() {

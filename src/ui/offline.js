@@ -1,6 +1,7 @@
 // The page a service view shows when its site did not load — offline, or the server not
 // answering. views.js loads it with the service's name and colour and the address that was being
-// loaded; "Try again", or the connection coming back, goes straight back to that address.
+// loaded; "Try again", or the connection coming back, goes straight back to that address — and
+// when the connection was never the problem, it goes back on its own every so often to look.
 
 const params = new URLSearchParams(location.search);
 const serviceName = params.get('name') || 'This service';
@@ -33,11 +34,78 @@ if (navigator.onLine) {
 }
 document.title = serviceName;
 
+// How many times this page has gone back to the address by itself, kept per address across the
+// reloads that trying again is — each attempt that fails lands back here as a fresh page, and a
+// count that started from nothing every time would retry every five seconds for ever.
+const ATTEMPT_KEY = `streamhub-offline-attempts:${target}`;
+// Quick at first, because a server that was rebooting is usually back within the minute, then
+// settling at once a minute — often enough to notice it is back, rare enough not to hammer a
+// box that is simply switched off.
+const RETRY_DELAYS_S = [5, 15, 30, 60];
+
+// A count from a while ago belongs to an earlier outage that ended — the site loaded in between,
+// and nothing on the site's side can clear a count kept here. The longest wait is a minute, so a
+// try that failed lands back on this page well inside five.
+const ATTEMPT_STALE_MS = 5 * 60 * 1000;
+
+function attempts() {
+  try {
+    const [n, at] = (sessionStorage.getItem(ATTEMPT_KEY) || '').split(':').map(Number);
+    if (!n || !at || Date.now() - at > ATTEMPT_STALE_MS) return 0;
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
 function retry() {
   if (target) location.replace(target);
 }
 
+// A deliberate click is a fresh start: the next automatic try after it should be the quick one
+// again, not wherever the back-off had got to.
+function retryNow() {
+  clearTimeout(retryTimer);
+  try {
+    sessionStorage.removeItem(ATTEMPT_KEY);
+  } catch {
+    // Storage refused — the back-off simply starts from the top next time, which is harmless.
+  }
+  retry();
+}
+
 const retryEl = document.getElementById('retry');
 retryEl.disabled = !target;
-retryEl.addEventListener('click', retry);
+retryEl.addEventListener('click', retryNow);
 window.addEventListener('online', retry);
+
+// Online but not loaded is the case 'online' never fires for: the machine was connected all
+// along, and it is the site or the server that has to come back. Nothing here can ask whether it
+// has — the page's policy lets it reach nowhere, on purpose — so it simply goes back and looks,
+// on a back-off. Only while the pane is on screen: a tab nobody is looking at has no reason to
+// keep knocking, and coming back into view picks the timer up again.
+let retryTimer = null;
+
+function scheduleRetry() {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  if (!target || !navigator.onLine || document.visibilityState !== 'visible') return;
+  const n = attempts();
+  const delay = RETRY_DELAYS_S[Math.min(n, RETRY_DELAYS_S.length - 1)];
+  retryTimer = setTimeout(() => {
+    try {
+      sessionStorage.setItem(ATTEMPT_KEY, `${n + 1}:${Date.now()}`);
+    } catch {
+      // Without storage every attempt is the first, so it settles at five seconds — still a retry.
+    }
+    retry();
+  }, delay * 1000);
+}
+
+document.addEventListener('visibilitychange', scheduleRetry);
+// Going offline mid-wait: the 'online' listener above is the one to wait for now.
+window.addEventListener('offline', scheduleRetry);
+scheduleRetry();
+
+// The one thing on the page to do, so the keyboard starts on it rather than having to find it.
+if (!retryEl.disabled) retryEl.focus();

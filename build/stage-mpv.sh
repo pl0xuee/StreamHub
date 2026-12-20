@@ -57,9 +57,23 @@ fi
 #     hardware; the vendor driver on the machine is the only thing that matches them. Bundle
 #     these and hardware decoding stops working, which for the files mpv is here to play is
 #     worse than not bundling mpv at all.
+#   * A handful of base libraries the host's own driver and plugin code is built against, and
+#     which every desktop Linux already has: zlib, expat, alsa-lib, fontconfig, freetype,
+#     harfbuzz, libxshmfence, dbus, udev, libgpg-error, libcom_err. The wrapper puts our lib/
+#     first on LD_LIBRARY_PATH, so a bundled copy does not sit beside the host's — it replaces it
+#     for everything in the process, including the Mesa and VA-API drivers libEGL and libva load
+#     from the host, and the host's ALSA plugins. Staged on an old system, as this script asks,
+#     those copies are older than what the host's drivers were linked against, and hardware
+#     decoding or GL init dies on "version ... not found". These are the entries from the
+#     AppImage community's never-bundle list that matter here:
+#     https://github.com/AppImageCommunity/pkg2appimage/blob/master/excludelist
 #
-# Everything else — ffmpeg, libplacebo, libass, the codecs, the audio backends — is ours to
-# carry, because it is exactly the set a machine without mpv installed will not have.
+# Everything else — ffmpeg, libplacebo, libass, the codecs, and the audio clients (PulseAudio,
+# PipeWire, JACK; alsa-lib itself comes from the host, above) — is ours to carry, because it is
+# exactly the set a machine without mpv installed will not have. A few of those are on the
+# excludelist too (libpipewire, libpulse, libjack, libsystemd, libusb, libzstd), and are carried
+# anyway on purpose: they are far from universal, and one missing on the host would stop mpv from
+# starting at all, which is a worse failure than the version skew they risk.
 is_host_library() {
   case "$1" in
     ld-linux*|ld.so*|linux-vdso*|linux-gate*) return 0 ;;
@@ -71,6 +85,8 @@ is_host_library() {
     libxcb*|libwayland-*|libxkbcommon*) return 0 ;;
     libGL*|libEGL*|libOpenGL*|libGLX*|libGLdispatch*|libglapi*|libgbm*|libdrm*) return 0 ;;
     libvulkan*|libOpenCL*|libva*|libvdpau*|libnvidia*|libcuda*) return 0 ;;
+    libz.so.*|libexpat.so.*|libxshmfence*|libasound.so.*|libfontconfig.so.*|libfreetype.so.*) return 0 ;;
+    libharfbuzz.so.*|libgpg-error.so.*|libcom_err.so.*|libdbus-1.so.*|libudev.so.*) return 0 ;;
     *) return 1 ;;
   esac
 }

@@ -98,8 +98,13 @@ function controllerJs(settings) {
 
   const root = () => document.documentElement;
 
-  // A watch page is the only place any of this means anything.
-  const isWatchPage = () => window.location.pathname === '/watch';
+  // A watch page is the only place any of this means anything. Live streams and premieres shared
+  // as youtube.com/live/<id> open on the same watch page but keep that address rather than being
+  // rewritten to /watch, so they count too. Shorts do not: they have their own vertical player.
+  const isWatchPage = () => {
+    const p = window.location.pathname;
+    return p === '/watch' || p.startsWith('/live/');
+  };
 
   // YouTube's player measures its container once and then sizes the <video> itself, recomputing
   // on window resize — not on our stylesheet landing. Without this nudge the video keeps its old
@@ -114,24 +119,50 @@ function controllerJs(settings) {
     (document.head || root()).appendChild(style);
   }
 
-  // Held open from the moment the strip is entered, and released only once the pointer leaves the
+  function clearPeek() {
+    root().classList.remove(CFG.peekClass);
+  }
+
+  // Held open from the moment the strip is entered, and released once the pointer leaves the
   // masthead itself — the masthead spans the full width directly below the strip, so travelling
   // down onto it never crosses a gap where it would snap shut mid-reach.
+  //
+  // The strip needs a mouseleave of its own as well. It sits on top of the masthead's top edge, so
+  // a pointer that grazes the edge and carries on upward — to the grid controls, the title bar,
+  // another monitor — never enters the masthead at all, and the masthead's mouseleave never fires.
+  // Without this the masthead would stay down over the player until someone hovered it and left.
+  // Leaving the strip *onto* the masthead is the one exit that keeps it open; a null relatedTarget
+  // means the pointer left the window, which releases it like anything else.
   function ensurePeek() {
     if (!document.body || document.getElementById(CFG.peekId)) return;
     const peek = document.createElement('div');
     peek.id = CFG.peekId;
     peek.addEventListener('mouseenter', () => root().classList.add(CFG.peekClass));
+    peek.addEventListener('mouseleave', (e) => {
+      const to = e.relatedTarget;
+      if (to instanceof Element && to.closest('#masthead-container')) return;
+      clearPeek();
+    });
     document.body.appendChild(peek);
   }
 
   // YouTube's theater mode is what we are enlarging, so it has to be on, and the only way to set
   // it is the button the player draws — which does not exist yet when a watch page first opens.
-  function enterTheater() {
+  //
+  // The button is looked up inside the watch page's own player. The document can hold more than
+  // one set of ytp chrome — the hover preview on a thumbnail and the miniplayer carry their own —
+  // and clicking the first one anywhere could just as well resize one of those. Only the watch
+  // page itself saying it is in theater mode counts as done; a click is merely an attempt.
+  function theaterOn() {
+    const flexy = document.querySelector('ytd-watch-flexy');
+    return Boolean(flexy && flexy.hasAttribute('theater'));
+  }
+
+  function clickTheater() {
     const flexy = document.querySelector('ytd-watch-flexy');
     if (!flexy) return false;
-    if (flexy.hasAttribute('theater')) return true; // already there, by our doing or the user's
-    const button = document.querySelector('.ytp-size-button');
+    const button =
+      flexy.querySelector('#movie_player .ytp-size-button') || flexy.querySelector('.ytp-size-button');
     if (!button) return false;
     button.click();
     return true;
@@ -149,14 +180,27 @@ function controllerJs(settings) {
   // This re-runs per navigation rather than once ever. Leaving theater mode on one video reads as
   // a decision about that video and is honoured until the next one; switching the whole thing off
   // for good is the settings checkbox, not the player button.
+  //
+  // A click that lands early in an SPA navigation, before the player has wired up its handler, does
+  // nothing, so one click is not the end of it: the poll keeps watching for the theater attribute
+  // and clicks once more if a second (about a second on) has not brought it. Never more than two,
+  // though — the button is a toggle, and a click that did land but is slow to show could otherwise
+  // be undone by the next.
   function startTheaterPoll() {
     stopTheaterPoll();
     let tries = 0;
+    let clicks = 0;
+    let lastClick = -Infinity; // the tick of the last click
     theaterTimer = setInterval(() => {
       tries += 1;
-      if (enterTheater() || tries > 20) {
+      if (theaterOn() || tries > 20) {
         stopTheaterPoll();
         nudgePlayer();
+        return;
+      }
+      if (clicks < 2 && tries - lastClick >= 4 && clickTheater()) {
+        clicks += 1;
+        lastClick = tries;
       }
     }, 250);
   }
@@ -204,6 +248,7 @@ function controllerJs(settings) {
       if (peek) peek.remove();
       document.removeEventListener('yt-navigate-finish', onNavigate);
       window.removeEventListener('popstate', onNavigate);
+      window.removeEventListener('blur', clearPeek);
       nudgePlayer(); // let the player claim back the size it had before
       return;
     }
@@ -211,6 +256,9 @@ function controllerJs(settings) {
     ensureStyle();
     document.addEventListener('yt-navigate-finish', onNavigate);
     window.addEventListener('popstate', onNavigate);
+    // Focus going elsewhere (another app, the sidebar, a grid neighbour) is another way out that
+    // never crosses the masthead's edge.
+    window.addEventListener('blur', clearPeek);
     whenReady(sync);
   }
 

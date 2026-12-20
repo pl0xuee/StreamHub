@@ -97,8 +97,11 @@ for (const name of ['enhance-youtube', 'enhance-twitch', 'enhance-crunchyroll', 
 }
 
 // views.js cannot be required outside Electron, so its snippets are read out of the source. Each
-// is a top-level `const NAME = \`…\`;`, which is enough structure to lift out reliably.
-const INJECTED_IN_VIEWS = ['PLAYPAUSE_JS', 'SEEK_JS', 'PAUSE_ALL_JS', 'RESUME_JS', 'SCROLLBAR_JS'];
+// is a top-level `const NAME_JS = \`…\`;`, which is enough structure to lift out reliably — and
+// enough to *find* them by, too. This used to be a hand-kept list, and it fell behind: two of the
+// snippets (pausing on switch, leaving site fullscreen) were added without being added here, so
+// the check that exists to catch a typo in them never looked at them. Now any new one is picked
+// up the moment it is declared.
 const viewsSource = (() => {
   try {
     return fs.readFileSync(path.join(__dirname, '..', 'src', 'views.js'), 'utf8');
@@ -107,6 +110,10 @@ const viewsSource = (() => {
     return '';
   }
 })();
+const INJECTED_IN_VIEWS = [...viewsSource.matchAll(/^const ([A-Z_]+_JS) = `/gm)].map((m) => m[1]);
+if (viewsSource && !INJECTED_IN_VIEWS.length) {
+  fail('src/views.js declares no injected snippets', new Error('the `const NAME_JS = `…`` shape changed; teach check-shell.js the new one'));
+}
 
 for (const name of INJECTED_IN_VIEWS) {
   const declaration = `const ${name} = \``;
@@ -146,6 +153,40 @@ for (const name of INJECTED_IN_VIEWS) {
     fail(`src/views.js: ${name} has a syntax error`, err);
   }
 }
+
+// ---- Everything else, parsed as it is shipped ----
+//
+// The checks above only ever parsed the modules they could require(), which left the ones that
+// matter most out: main.js, views.js, the preloads and the sidebar's own scripts. electron-builder
+// does not parse JavaScript — it packs whatever is there — so a syntax error in main.js would have
+// passed `npm run check`, built into a clean-looking AppImage that does not start, and gone out to
+// every installed copy through the updater. Compiling each file without running it is enough to
+// stop that. They are wrapped the way Node wraps a CommonJS module, so a top-level `return` or
+// `require` reads the same here as at run time; the sidebar's classic browser scripts parse the
+// same either way.
+const Module = require('module');
+let parsed = 0;
+for (const dir of ['src', path.join('src', 'ui'), 'build']) {
+  const abs = path.join(__dirname, '..', dir);
+  let names = [];
+  try {
+    names = fs.readdirSync(abs).filter((n) => n.endsWith('.js')).sort();
+  } catch (err) {
+    fail(`${dir}/ could not be listed`, err);
+  }
+  for (const name of names) {
+    const file = path.join(abs, name);
+    try {
+      // eslint-disable-next-line no-new
+      new vm.Script(Module.wrap(fs.readFileSync(file, 'utf8')), { filename: file });
+      parsed += 1;
+    } catch (err) {
+      fail(`${path.join(dir, name)} has a syntax error`, err);
+    }
+  }
+}
+// eslint-disable-next-line no-console
+console.log(`PASS  ${parsed} source file(s) in src/, src/ui/ and build/ parse`);
 
 if (failures) {
   // eslint-disable-next-line no-console

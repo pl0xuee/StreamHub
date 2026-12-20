@@ -53,6 +53,11 @@ const OBSERVED = [
   'core-idle',
   'paused-for-cache',
   'media-title',
+  // Which audio and subtitle tracks are playing. The controls' own menus and mpv's keys (#, j, v)
+  // change these without the app having asked, and the app has to hear about it: the progress
+  // reports name the tracks playing, and Jellyfin remembers that choice for the next episode.
+  'aid',
+  'sid',
   // Embedded, mpv cannot take the screen for itself — the window it draws into is not its own.
   // Its fullscreen button and 'f' key still toggle this property though, so watching it is how
   // that intent reaches the app, which *can* do something about it.
@@ -138,6 +143,41 @@ function oscScriptPath() {
     return dest;
   } catch {
     return null;
+  }
+}
+
+// The oldest mpv everything here is known to work against. Older ones still play: what goes
+// missing is at the edges — the keys the controls rebind lean on script bindings, and an mpv that
+// predates 0.35 has been seen to lack properties the controls read. So it is said in the log, where
+// someone diagnosing "the controls do not quite work" will look, rather than refused.
+const MIN_VERSION = [0, 35];
+
+// "mpv 0.35.1", "mpv v0.38.0-dirty", "mpv 0.36.0-git-1234abc": the major and minor, or null for a
+// build that does not say (a git snapshot with only a hash, say), which is given the benefit of the
+// doubt.
+function parseVersion(text) {
+  const m = /\bv?(\d+)\.(\d+)/.exec(String(text || ''));
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+// Whether the user reads a 24-hour clock, for the "Ends at" line in the controls. mpv has no
+// reliable idea — what strftime does with %p under it depends on a C locale it may not have — so
+// the app works it out from its own locale and passes the answer in. Electron is asked for that
+// locale when it is there; the harness that runs this without Electron gets the environment's.
+function clockPreference() {
+  let locale;
+  try {
+    // eslint-disable-next-line global-require
+    const { app } = require('electron');
+    if (app && typeof app.getLocale === 'function') locale = app.getLocale() || undefined;
+  } catch {
+    /* not under Electron */
+  }
+  try {
+    const cycle = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions().hourCycle;
+    return cycle === 'h23' || cycle === 'h24' ? '24h' : '12h';
+  } catch {
+    return '12h';
   }
 }
 
@@ -318,7 +358,11 @@ class Mpv extends EventEmitter {
     const osc = oscScriptPath();
     this.ownControls = Boolean(osc);
     if (osc) {
-      args.push('--no-osc', `--script=${osc}`);
+      args.push(
+        '--no-osc',
+        `--script=${osc}`,
+        `--script-opts=streamhub-clock=${clockPreference()}`,
+      );
     } else {
       // mpv's OSC draws a title bar with minimise/maximise/close buttons whenever it believes it
       // owns a borderless window, which it does here because of --no-border above. Inside
@@ -372,6 +416,26 @@ class Mpv extends EventEmitter {
     await this.connect();
     await this.observeAll();
     await this.bindKeys();
+    this.checkVersion();
+  }
+
+  // Say so, once, when this mpv is older than the one the app is built against. See MIN_VERSION.
+  // Asked over the socket rather than by running `mpv --version`: the process is already up, and
+  // a second spawn on the main process's path to the first frame is a cost for a log line.
+  checkVersion() {
+    this.getProperty('mpv-version')
+      .then((text) => {
+        const version = parseVersion(text);
+        if (!version) return;
+        const [major, minor] = version;
+        if (major > MIN_VERSION[0] || (major === MIN_VERSION[0] && minor >= MIN_VERSION[1])) return;
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[mpv] ${text} is older than ${MIN_VERSION.join('.')}; playback works, but some of the ` +
+            'player controls may not. A newer mpv fixes it.',
+        );
+      })
+      .catch(() => {});
   }
 
   /**
@@ -384,37 +448,24 @@ class Mpv extends EventEmitter {
    * So both of the keys a person reaches for to get out of something are turned into a message
    * to the app instead. The app decides what leaving means (see the handler in player.js): out of
    * fullscreen if it is fullscreen, otherwise back to the library, with mpv left running and idle.
+   *
+   * This is the fallback now, not the mechanism. The `keybind` command only exists from mpv 0.37,
+   * and the mpv a Debian or Ubuntu user gets from apt is older — there every one of these failed in
+   * silence and Escape went back to meaning "leave fullscreen", q to "quit". StreamHub's own
+   * controls (src/mpv-osc.lua) bind the same keys as script bindings, which work on any mpv, and
+   * which win over these where both exist; they also own the quietened subtitle-timing and volume
+   * keys, which used to be set here. What is left here covers mpv's built-in controller, when the
+   * app's could not be loaded, on an mpv new enough to take it.
    */
-  //
-  // And with StreamHub's own controls loaded, the keys that change subtitle timing and volume stay
-  // what they were but lose mpv's own top-left message: the controls answer them themselves (a
-  // toast for the timing, the bar for the volume), and mpv's text landed on top of the film's
-  // title card. With mpv's built-in controller as the fallback, its message is the only answer
-  // these keys get, so they are left alone.
   bindKeys() {
-    const quiet = this.ownControls
-      ? [
-          ['z', 'no-osd add sub-delay -0.1'],
-          ['Z', 'no-osd add sub-delay +0.1'],
-          ['x', 'no-osd add sub-delay +0.1'],
-          ['9', 'no-osd add volume -2'],
-          ['0', 'no-osd add volume 2'],
-          ['/', 'no-osd add volume -2'],
-          ['*', 'no-osd add volume 2'],
-          ['m', 'no-osd cycle mute'],
-        ]
-      : [];
-    return Promise.all([
-      this.command('keybind', 'ESC', 'script-message streamhub-escape').catch(() => {}),
-      this.command('keybind', 'q', 'script-message streamhub-escape').catch(() => {}),
-      // The rest of mpv's ways out mean the same here. Left as they are, Q quits and writes a
-      // resume file into the user's own mpv state, STOP and POWER end the process, and closing
-      // mpv's own window (Wayland) does too — all of them read by the app as mpv going away.
-      ...['Q', 'STOP', 'POWER', 'CLOSE_WIN'].map((key) =>
+    return Promise.all(
+      // Q quits and writes a resume file into the user's own mpv state, STOP and POWER end the
+      // process, and closing mpv's own window (Wayland) does too — all of them read by the app as
+      // mpv going away — so they mean the same as Escape here.
+      ['ESC', 'q', 'Q', 'STOP', 'POWER', 'CLOSE_WIN'].map((key) =>
         this.command('keybind', key, 'script-message streamhub-escape').catch(() => {}),
       ),
-      ...quiet.map(([key, cmd]) => this.command('keybind', key, cmd).catch(() => {})),
-    ]);
+    );
   }
 
   // mpv creates the socket a moment after it starts, so connecting is a retry loop rather than
@@ -510,7 +561,10 @@ class Mpv extends EventEmitter {
       return;
     }
     if (msg.event === 'end-file') {
-      this.emit('end-file', msg.reason);
+      // mpv's own words for why, on an error: 'loading failed', 'unrecognized file format' and
+      // the like. Passed along so the player can tell the page a network failure from a file it
+      // cannot decode.
+      this.emit('end-file', msg.reason, typeof msg.file_error === 'string' ? msg.file_error : '');
       return;
     }
     // A key bound to `script-message` arrives as a client-message. It is how mpv, which owns the

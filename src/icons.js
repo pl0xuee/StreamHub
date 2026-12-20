@@ -15,7 +15,7 @@
 // else keeps its initial.
 const fs = require('fs');
 const path = require('path');
-const { app, nativeImage } = require('electron');
+const { app, nativeImage, net } = require('electron');
 const { parse: parseHost } = require('tldts-experimental');
 
 const FILE = 'icons.json';
@@ -129,6 +129,11 @@ function fetchable(iconUrl, pageUrl) {
   if (siteOf(iconUrl) && siteOf(iconUrl) === siteOf(pageUrl)) return true;
   if (u.protocol !== 'https:') return false;
   const host = u.hostname;
+  // A name with no dot in it is not a site on the internet — `router`, `nas`, `jellyfin` — but a
+  // machine the local resolver knows, which is exactly where this must not reach. Only for icons
+  // from elsewhere: the page's own site was let through above, so a Jellyfin on the LAN still
+  // gets its own icon.
+  if (!host.includes('.')) return false;
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return false;
   if (/^[\d.]+$/.test(host) || host.includes(':') || host.startsWith('[')) return false;
   return true;
@@ -227,36 +232,81 @@ function decodeIco(buf) {
   return null;
 }
 
-// The body, or null once it runs past `MAX_BYTES` — read in pieces so an oversized answer is
-// abandoned as it arrives rather than held whole first.
-async function readCapped(res) {
-  const declared = Number(res.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_BYTES) return null;
-  if (!res.body) return null;
-  const reader = res.body.getReader();
-  const chunks = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > MAX_BYTES) {
-      reader.cancel().catch(() => {});
-      return null;
+// How many redirects an icon may take. A CDN hop or two is normal; a chain longer than that is
+// not an icon.
+const MAX_REDIRECTS = 3;
+
+// The icon's bytes, or null. Redirects are vetted *before* they are followed.
+//
+// fetch would follow them on its own and only show us where it ended up — by which time the
+// request to that place has been made. A page, or an ad script running in it, could name an icon
+// on a public host that answers with a redirect to the router or to this machine, and the main
+// process would send that GET, outside any of the browser's private-network checks and carrying
+// whatever cookies the service's session holds there; throwing the answer away afterwards does
+// not unsend it. Electron's fetch cannot hand us a redirect to look at (its 'manual' mode just
+// fails), so this goes through net.request, whose 'manual' mode stops at each redirect until it is
+// told to go on — and a hop that would not have passed fetchable() is never told to.
+function fetchBytes(ses, url, pageUrl) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let req = null;
+    const timer = setTimeout(() => finish(null, true), FETCH_TIMEOUT_MS);
+    function finish(value, abort) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (abort && req) {
+        try {
+          req.abort();
+        } catch {
+          /* already gone */
+        }
+      }
+      resolve(value);
     }
-    chunks.push(Buffer.from(value));
-  }
-  return Buffer.concat(chunks);
+    try {
+      req = net.request({ url, session: ses, useSessionCookies: true, redirect: 'manual' });
+    } catch {
+      finish(null);
+      return;
+    }
+    let hops = 0;
+    req.on('redirect', (_status, _method, nextUrl) => {
+      hops += 1;
+      // Not following is enough to stop it: Electron cancels a manual redirect nobody followed,
+      // before the next request goes out, and reports that as an error below.
+      if (hops <= MAX_REDIRECTS && fetchable(nextUrl, pageUrl)) req.followRedirect();
+    });
+    req.on('response', (res) => {
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        finish(null, true);
+        return;
+      }
+      // Read in pieces so an oversized answer is abandoned as it arrives rather than held whole.
+      const declared = Number(res.headers['content-length']);
+      if (Number.isFinite(declared) && declared > MAX_BYTES) {
+        finish(null, true);
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > MAX_BYTES) finish(null, true);
+        else chunks.push(Buffer.from(chunk));
+      });
+      res.on('end', () => finish(Buffer.concat(chunks)));
+      res.on('error', () => finish(null));
+      res.on('aborted', () => finish(null));
+    });
+    req.on('error', () => finish(null));
+    req.on('abort', () => finish(null));
+    req.end();
+  });
 }
 
 async function fetchImage(ses, url, pageUrl) {
-  const res = await ses.fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  // The address was vetted, but a redirect can land somewhere it never would have passed — an
-  // icon URL on a public host bouncing to this machine or the router. Whatever came back from
-  // there is not read.
-  if (res.redirected && !fetchable(res.url, pageUrl)) return null;
-  if (!res.ok) return null;
-  const buf = await readCapped(res);
+  const buf = await fetchBytes(ses, url, pageUrl);
   if (!buf || !buf.length) return null;
   const ico = buf.length > 6 && buf.readUInt16LE(0) === 0 && buf.readUInt16LE(2) === 1;
   return ico ? decodeIco(buf) : decodeSmall(buf);

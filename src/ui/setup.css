@@ -22,6 +22,9 @@
   --steel-edge: rgba(157, 178, 200, 0.34);
   --edge: rgba(255, 255, 255, 0.075);
   --exit: #c94a52;
+  /* The same red lifted for text: #c94a52 is a fill colour, and as 13px lettering on the card it
+     falls short of a comfortable reading contrast — exactly where an error has to be read. */
+  --exit-text: #e8828a;
   --good: #7fcaa2;
   --lift: 0 18px 44px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);
   --ease: 0.16s cubic-bezier(0.4, 0, 0.2, 1);
@@ -188,6 +191,14 @@ button:disabled {
   padding: 7px 12px;
 }
 
+/* "Use it anyway" and "Keep the old one" side by side when both are offered, wrapping under each
+   other when a long address will not fit beside the other. */
+.ghost-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+
 /* Holds its line whether or not it is saying anything, so the notes below do not jump when a
    check starts or finishes. */
 .status {
@@ -206,7 +217,7 @@ button:disabled {
 }
 
 .status[data-kind='bad'] {
-  color: var(--exit);
+  color: var(--exit-text);
 }
 
 .notes {

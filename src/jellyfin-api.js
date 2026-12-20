@@ -1,10 +1,16 @@
 // The slice of Jellyfin's HTTP API that playing a file through mpv needs, and nothing else.
 //
 // StreamHub is not a Jellyfin client: jellyfin-web is, and it stays the thing that browses the
-// library, remembers where you were and knows what a season is. This module exists because the
-// moment playback leaves the browser for mpv, three jobs stop being the web client's and become
-// ours — asking the server which stream to open, opening it, and telling the server what is
-// happening to it. Everything else is still jellyfin-web's.
+// library, remembers where you were and knows what a season is. It is also the thing that picks
+// the stream: jellyfin-web asks the server for PlaybackInfo exactly as it would for its own
+// <video>, and the injected shell passes the URL it settled on through to main. So stream
+// selection does not live here, and a fix to it belongs in the shell, not in this file.
+//
+// What does become ours the moment playback leaves the browser for mpv is the reporting the page
+// cannot be relied on for: where mpv has got to, that it stopped (with the exact position, and
+// when the page itself is gone), and — at the end — that the item was watched. The start is left
+// to jellyfin-web. That is all this module does, using the credentials the
+// signed-in page hands over. Everything else is still jellyfin-web's.
 //
 // Two consequences run through the whole file:
 //
@@ -29,20 +35,14 @@ const APP_VERSION = require('../package.json').version;
 // while mpv (and everything else in this app) speaks seconds. Mixing the two silently is the
 // classic way to break resume points: a position off by a factor of ten million reads as either
 // "the very start" or "past the end", and either way "Continue Watching" quietly stops working.
-// So the conversion lives in exactly two functions, and no raw multiplication by 10000000
-// appears anywhere else in the app.
+// Here it is done in one place: every position this module sends goes through
+// secondsToTicks() (via positionTicks() below), so a report can never carry raw seconds.
 const TICKS_PER_SECOND = 10000000;
 
 function secondsToTicks(seconds) {
   const n = Number(seconds);
   if (!Number.isFinite(n) || n < 0) return 0;
   return Math.round(n * TICKS_PER_SECOND);
-}
-
-function ticksToSeconds(ticks) {
-  const n = Number(ticks);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return n / TICKS_PER_SECOND;
 }
 
 // A position can arrive either way round: mpv's `time-pos` is seconds, while anything read back
@@ -57,10 +57,8 @@ function positionTicks(opts) {
   return secondsToTicks(opts.positionSeconds);
 }
 
-// PlaybackInfo can be slow in a way the reports never are: the server may have to probe the
-// file with ffprobe before it can answer. Give it room, and keep the reports on a short leash
-// so a stalled one is abandoned long before the next tick of progress is due.
-const INFO_TIMEOUT_MS = 20000;
+// Keep the reports on a short leash, so a stalled one is abandoned long before the next tick
+// of progress is due.
 const REPORT_TIMEOUT_MS = 6000;
 
 // What we tell the server we did with the stream. It is what the dashboard shows and what the
@@ -78,8 +76,7 @@ function authValue(value) {
 
 class JellyfinApi {
   // `serverUrl` and `token` come from the signed-in page. `userId` is that page's current user;
-  // it is needed for PlaybackInfo (the answer depends on who is asking — transcode limits and
-  // parental ratings are per user) and for marking an item played.
+  // it is needed for marking an item played, which is recorded per user.
   constructor(options = {}) {
     this.client = options.client || 'StreamHub';
     this.version = options.version || APP_VERSION;
@@ -97,9 +94,6 @@ class JellyfinApi {
       // and the view that loads it. A server behind a reverse proxy under a sub-path is normal,
       // and this is what keeps that path attached to every request below.
       this.baseUrl = normalizeServerUrl(options.serverUrl) || '';
-      // Kept separately because a root-relative path the server hands back has to be tested
-      // against it — see resolve().
-      this.basePath = this.baseUrl ? new URL(this.baseUrl).pathname.replace(/\/+$/, '') : '';
     }
     if (options.token !== undefined) this.token = options.token || '';
     if (options.userId !== undefined) this.userId = options.userId || '';
@@ -155,25 +149,6 @@ class JellyfinApi {
     return `${this.baseUrl}${pathname}${qs ? `?${qs}` : ''}`;
   }
 
-  // Turn something the *server* handed us — a TranscodingUrl — into an absolute URL.
-  //
-  // The sub-path case is the one that bites. When Jellyfin sits at https://host/jellyfin there
-  // are two arrangements, and they need opposite treatment: if the server has been told its own
-  // base path (Networking → Base URL) it returns '/jellyfin/videos/...' already prefixed, and
-  // gluing our base on the front produces '/jellyfin/jellyfin/...'; if the prefix is stripped by
-  // the proxy instead, it returns a bare '/videos/...' that only works with our base in front.
-  // Testing for the prefix distinguishes them.
-  resolve(serverPath) {
-    if (typeof serverPath !== 'string' || !serverPath) return '';
-    if (/^https?:\/\//i.test(serverPath)) return serverPath;
-    if (!this.baseUrl) return '';
-    const rel = serverPath.startsWith('/') ? serverPath : `/${serverPath}`;
-    if (this.basePath && (rel === this.basePath || rel.startsWith(`${this.basePath}/`))) {
-      return `${new URL(this.baseUrl).origin}${rel}`;
-    }
-    return `${this.baseUrl}${rel}`;
-  }
-
   // Every network call in this file goes through here, which is where the promise of "no
   // unhandled rejection, ever" is actually kept. A failure — offline, 401 after a sign-out, a
   // server mid-restart — is a warning on the console and a null return, and the caller decides
@@ -211,117 +186,6 @@ class JellyfinApi {
     }
   }
 
-  // Ask the server how this item can be played, and pick the source to open.
-  //
-  // This one call is where direct play is won or lost. The device profile we send says what this
-  // client can decode; because the client is mpv, the honest answer is "essentially anything",
-  // and the server responds with a source it will serve untouched instead of a transcode. The
-  // profile itself is built by the injected shell — it belongs with the rest of what jellyfin-web
-  // is told about us — and is passed straight through here.
-  //
-  // Returns null on any failure, or { mediaSource, playSessionId, playMethod, sources }.
-  // PlaySessionId comes back with the *response*, not the source, and it has to travel with
-  // every later report: it is how the server ties progress — and, for a transcode, the ffmpeg
-  // process it started — to this playback. Dropping it leaves transcodes running after the
-  // user has stopped watching, so it is returned alongside rather than left behind.
-  async playbackInfo(itemId, options = {}) {
-    if (!itemId) return null;
-    const userId = options.userId || this.userId || '';
-    const body = {
-      UserId: userId || undefined,
-      MediaSourceId: options.mediaSourceId || undefined,
-      StartTimeTicks: positionTicks({
-        positionTicks: options.startTimeTicks,
-        positionSeconds: options.startSeconds,
-      }),
-      DeviceProfile: options.deviceProfile || undefined,
-      MaxStreamingBitrate: options.maxStreamingBitrate || undefined,
-      AudioStreamIndex: options.audioStreamIndex,
-      SubtitleStreamIndex: options.subtitleStreamIndex,
-      // Say yes to everything and let the profile do the deciding. Turning any of these off
-      // here would rule out a source the profile has already said we can play.
-      EnableDirectPlay: true,
-      EnableDirectStream: true,
-      EnableTranscoding: true,
-      AllowVideoStreamCopy: true,
-      AllowAudioStreamCopy: true,
-      // For a live stream (a tuner, or anything behind an m3u) the source is not usable until
-      // the server has opened it; asking it to do that now saves a second round trip and is
-      // what makes LiveStreamId — needed to close it again — come back populated.
-      AutoOpenLiveStream: true,
-    };
-
-    // userId also goes on the query string: some deployments' auth middleware reads it from
-    // there, and the server accepts either.
-    const data = await this.request('POST', `/Items/${encodeURIComponent(itemId)}/PlaybackInfo`, {
-      query: { userId },
-      body,
-      timeoutMs: INFO_TIMEOUT_MS,
-    });
-    if (!data) return null;
-
-    const sources = Array.isArray(data.MediaSources) ? data.MediaSources : [];
-    if (!sources.length) {
-      // ErrorCode is the server's own explanation — no compatible stream, no licence, too many
-      // sessions — and it is worth surfacing, because the alternative is a black window.
-      // eslint-disable-next-line no-console
-      console.warn('[jellyfin] no playable source for', itemId, data.ErrorCode || '');
-      return null;
-    }
-
-    // An item can have several sources (different rips of the same film, or the versions of an
-    // episode). If the page named one, honour it exactly; otherwise the server's first is its
-    // preferred one.
-    const wanted = options.mediaSourceId
-      ? sources.find((s) => s && s.Id === options.mediaSourceId)
-      : null;
-    const mediaSource = wanted || sources[0];
-
-    return {
-      mediaSource,
-      sources,
-      playSessionId: data.PlaySessionId || '',
-      playMethod: playMethodFor(mediaSource),
-    };
-  }
-
-  // The URL to hand mpv.
-  //
-  // Preferred: the static stream, which is the original file served byte for byte — that is the
-  // whole point of the feature. `static=true` is what stops the server helpfully remuxing it.
-  // The container is put in the path as an extension purely so mpv can guess the demuxer from
-  // the name instead of probing, which shaves the delay before the first frame.
-  //
-  // Fallback: whatever TranscodingUrl the server returned, when it has decided it cannot serve
-  // the file as it is. That URL is the server's own and already carries its own credentials and
-  // PlaySessionId, so it is resolved rather than rebuilt.
-  //
-  // The token goes in the query string here and nowhere else in this file. mpv fetches over
-  // plain HTTP with no headers of ours, so `api_key=` is the only way it can authenticate —
-  // this is the one place a URL carrying a credential is created, and it must not be logged.
-  directStreamUrl(itemId, mediaSource, options = {}) {
-    if (!this.baseUrl || !mediaSource) return '';
-    const method = playMethodFor(mediaSource);
-    if (method === PLAY_METHOD_TRANSCODE) {
-      return this.resolve(mediaSource.TranscodingUrl);
-    }
-    if (!itemId) return '';
-    // Audio-only items are served from their own route; video is the common case.
-    const segment = options.mediaType === 'Audio' ? 'Audio' : 'Videos';
-    const container = typeof mediaSource.Container === 'string'
-      ? mediaSource.Container.split(',')[0].trim().toLowerCase()
-      : '';
-    const extension = /^[a-z0-9]+$/.test(container) ? `.${container}` : '';
-    return this.url(`/${segment}/${encodeURIComponent(itemId)}/stream${extension}`, {
-      static: 'true',
-      mediaSourceId: mediaSource.Id || itemId,
-      playSessionId: options.playSessionId || undefined,
-      liveStreamId: mediaSource.LiveStreamId || undefined,
-      tag: mediaSource.ETag || undefined,
-      api_key: this.token,
-    });
-  }
-
   // ---- Telling the server what is happening ----
   //
   // Without these three the integration silently breaks the library: nothing resumes, "Continue
@@ -352,6 +216,10 @@ class JellyfinApi {
 
   // "I have started playing this." Sent once, as playback begins, and it is what makes the item
   // appear as an active session on the server's dashboard.
+  //
+  // Not called at present: jellyfin-web sends the start itself (see the note where main.js plays a
+  // film), and a second one from here counted every play twice. Kept for a playback path with no
+  // page behind it, which would have to say it started for itself.
   async reportStart(options = {}) {
     if (!options.itemId) return false;
     const body = this.playbackBody(options);
@@ -400,24 +268,9 @@ class JellyfinApi {
   }
 }
 
-// Which of the server's answers we got, in the vocabulary the dashboard speaks.
-//
-// The distinction that matters is only ever "is the server re-encoding this or not": a source
-// the server will serve as it is comes back with SupportsDirectPlay or SupportsDirectStream, and
-// we fetch it with static=true and call that DirectPlay. Anything else means it handed us a
-// TranscodingUrl instead, and reporting that as anything but Transcode would misdescribe a
-// running ffmpeg to the person looking at their own server.
-function playMethodFor(mediaSource) {
-  if (!mediaSource) return PLAY_METHOD_TRANSCODE;
-  if (mediaSource.SupportsDirectPlay || mediaSource.SupportsDirectStream) return PLAY_METHOD_DIRECT;
-  return PLAY_METHOD_TRANSCODE;
-}
-
 module.exports = {
   JellyfinApi,
   secondsToTicks,
-  ticksToSeconds,
-  playMethodFor,
   TICKS_PER_SECOND,
   PLAY_METHOD_DIRECT,
   PLAY_METHOD_TRANSCODE,

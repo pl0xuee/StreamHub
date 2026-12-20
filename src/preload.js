@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('shell', {
   reorderServices: (orderedIds) => ipcRenderer.send('reorder-services', orderedIds),
   removeService: (id) => ipcRenderer.send('remove-service', id),
   restoreService: (id) => ipcRenderer.send('restore-service', id),
+  // A site of the user's own. Resolves to {ok: true, id} once it is in the sidebar (main has
+  // already switched to it), or {ok: false, error} with a sentence fit to show as it is.
+  addService: (name, url) => ipcRenderer.invoke('add-service', name, url),
   // Self-hosted services only (Jellyfin): forget the server address and go back to the setup
   // page that asks for one. The login is left alone.
   changeServer: (id) => ipcRenderer.send('change-server', id),
@@ -31,6 +34,8 @@ contextBridge.exposeInMainWorld('shell', {
   focusPage: () => ipcRenderer.send('focus-page'),
   back: () => ipcRenderer.send('go-back'),
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  // Quit and start again, for the settings that only take effect at launch.
+  restartApp: () => ipcRenderer.invoke('restart-app'),
   // Resolves to the blocker's real state, which is not always the one that was asked for
   // (turning it on can fail if the filter engine cannot be fetched).
   setAdblock: (on) => ipcRenderer.invoke('set-adblock', on),

@@ -310,9 +310,20 @@ function jellyfinShellJs(options) {
       const duration = num(data.durationSeconds);
       if (duration !== null && duration > 0) state.durationMs = duration * 1000;
       if (typeof data.paused === 'boolean') state.paused = data.paused;
+      // Volume and mute arrive with every 'timeupdate', and change there when they were changed in
+      // mpv (its keys, the wheel) rather than here. Said at once when they do, so jellyfin-web's
+      // OSD slider and a remote's follow without waiting for their next poll.
+      let louder = false;
       const volume = num(data.volume);
-      if (volume !== null) state.volume = volume;
-      if (typeof data.muted === 'boolean') state.muted = data.muted;
+      if (volume !== null && volume !== state.volume) {
+        state.volume = volume;
+        louder = true;
+      }
+      if (typeof data.muted === 'boolean' && data.muted !== state.muted) {
+        state.muted = data.muted;
+        louder = true;
+      }
+      if (louder && state.started) emit('volumechange');
     }
 
     // One 'stopped' per session, whoever notices first — the bridge pushing the event, or
@@ -464,7 +475,12 @@ function jellyfinShellJs(options) {
         // What mpv should call this. Without it mpv falls back to the file name it was handed,
         // which for a Jellyfin stream is the raw /Videos/.../stream.mkv?Static=true... URL —
         // query string and all — displayed across the top of the picture.
-        title: item.Name || null,
+        //
+        // An episode gets its series and its S1:E3 tag too, in the same shape the next-episode
+        // button uses, because 'Pilot' on its own says nothing about what is playing.
+        title: (item.Type === 'Episode' && item.SeriesName
+          ? item.SeriesName + ' — ' + episodeName(item)
+          : item.Name) || null,
         itemId: item.Id || opts.itemId || null,
         playSessionId: playSessionId,
         playMethod: transcoding ? 'Transcode' : 'DirectPlay',
@@ -475,11 +491,12 @@ function jellyfinShellJs(options) {
         externalSubtitles: externalSubtitles(source),
         streams: streamLayout(source),
         headers: authHeaders(),
-        // Who to report progress to. jellyfin-web does its own reporting for players it drives
-        // itself, but playback is happening in another process here and the page cannot see how
-        // far mpv has got, so the main process reports instead — and it needs the address, the
-        // token and the user to do it. Without this the server never learns a position and the
-        // item has no resume point.
+        // Who main reports to. jellyfin-web reports the start, progress and stop of this player
+        // itself, reading the position out of the mirror kept below from mpv's 'timeupdate'
+        // events — main sends no start of its own. What main adds is what the page cannot be
+        // relied on for: progress straight from mpv, the exact position on the stop, a stop when
+        // the page itself is gone (a quit, a closed pane), and marking watched an item mpv ended a
+        // second short. For those it needs the address, the token and the user.
         server: serverInfo(),
       };
     }
@@ -655,6 +672,9 @@ function jellyfinShellJs(options) {
         state.stopping = false;
         endAdvance(); // the change-over this was waiting for has come
         state.src = stream.url;
+        // The tracks this item starts on, so the menus tick them before anything is changed.
+        if (num(stream.audioIndex) !== null) state.audioIndex = stream.audioIndex;
+        if (num(stream.subtitleIndex) !== null) state.subtitleIndex = stream.subtitleIndex;
         state.positionMs = (stream.startPositionTicks || 0) / config.ticksPerSecond * 1000;
         state.durationMs = 0;
         state.paused = false;
@@ -918,11 +938,55 @@ function jellyfinShellJs(options) {
               break;
             // No 'stopped' alongside this one: jellyfin-web's error handling tears the session
             // down itself, and a second teardown behind it reports the item stopped twice.
-            case 'error':
+            //
+            // The error has to go over as an object with a type, not as the bare message. Given a
+            // string, jellyfin-web reads error.type as undefined, quietly retries the item as a
+            // server transcode — twice — and then shows the untranslated key
+            // 'PlaybackError.undefined'. Main tags each failure with a short code, and it is
+            // mapped here onto the types jellyfin-web has translated messages for. A refusal
+            // (main will not play a URL from anywhere but the configured server) also carries an
+            // empty streamInfo: retrying as a transcode would only be refused again, so this is
+            // what tells jellyfin-web not to bother.
+            case 'error': {
               state.started = false;
               state.paused = true;
-              emit('error', event.error || event.message || null);
+              // Nothing is loaded any more, so nothing is this pane's: currentSrc() answering with
+              // the dead stream kept jellyfin-web treating the player as busy with it, and the gate
+              // at the top of this handler kept listening to main for a film that was over. Any
+              // change-over to the next episode, or a pending announcement of it, died with it too.
+              state.src = null;
+              state.stopping = false;
+              announcePending = false;
+              nextGen += 1;
+              endAdvance();
+              const code = typeof event.code === 'string' ? event.code : '';
+              const err = {
+                type: code === 'network' ? 'NETWORK_ERROR'
+                  : code === 'refused' ? 'MEDIA_NOT_SUPPORTED'
+                    : code === 'decode' ? 'MEDIA_DECODE_ERROR'
+                      : 'PLAYER_ERROR',
+              };
+              if (code === 'refused') err.streamInfo = { url: '' };
+              emit('error', err);
               break;
+            }
+            // The user picked another track in mpv's own menus (a, c). The mirrors are what the
+            // getters answer from, so jellyfin-web's track menu ticks what is really playing, and
+            // its next progress report says so too; the events are the ones its own players raise
+            // for the same change, which is what makes the OSD and a remote redraw.
+            case 'tracks': {
+              const audio = num(event.audioIndex);
+              if (audio !== null && audio !== state.audioIndex) {
+                state.audioIndex = audio;
+                emit('audiotrackchange');
+              }
+              const subtitle = num(event.subtitleIndex);
+              if (subtitle !== null && subtitle !== state.subtitleIndex) {
+                state.subtitleIndex = subtitle;
+                emit('subtitletrackchange');
+              }
+              break;
+            }
             default:
               break;
           }
@@ -990,11 +1054,15 @@ function jellyfinShellJs(options) {
           case 'targetblank':
           case 'filedownload':
             return true;
-          // The user's servers are their own business and StreamHub does not pin the view to
-          // one, so let them switch.
-          case 'multiserver':
+          // The page's language is the page's own setting, and it does take effect.
           case 'displaylanguage':
             return true;
+          // Not 'multiserver', though. Switching servers inside the page would leave the view on
+          // the configured origin while ApiClient talks to another one, and main only plays
+          // streams from the configured server — so every play would fail. The server is chosen
+          // in StreamHub's setup page, or through 'Change server…' on the sidebar menu.
+          case 'multiserver':
+            return false;
           // mpv is not gated behind a user gesture the way a browser's <video> is.
           case 'htmlvideoautoplay':
           case 'htmlaudioautoplay':

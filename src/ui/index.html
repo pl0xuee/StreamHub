@@ -72,7 +72,7 @@
 
     <nav id="sidebar">
       <div class="brand">
-        <button id="btn-collapse" title="Hide sidebar" aria-label="Hide sidebar">
+        <button id="btn-collapse" title="Hide sidebar (Ctrl+Shift+B)" aria-label="Hide sidebar" aria-keyshortcuts="Control+Shift+B">
           <span class="bars"></span>
         </button>
         <svg class="ico brand-mark" aria-hidden="true"><use href="#i-mark" /></svg>
@@ -91,7 +91,7 @@
           id="grid-preview"
           class="grid-preview"
           role="group"
-          aria-label="Panes — drag a tile to move it"
+          aria-label="Panes — drag a tile, or Alt and the arrows, to move it"
         ></div>
 
         <div id="grid-layout" class="grid-layout" role="group" aria-label="Pane arrangement">
@@ -107,7 +107,7 @@
         </div>
 
         <p id="grid-hint" class="grid-hint">
-          Click a service to add a pane. Drag a tile to move it.
+          Click a service to add a pane. Drag a tile, or Alt and the arrows, to move it.
         </p>
       </section>
 
@@ -121,13 +121,13 @@
 
       <div class="sidebar-footer">
         <div class="toolbar">
-          <button id="btn-back" title="Back" aria-label="Back">
+          <button id="btn-back" title="Back (Alt+Left)" aria-label="Back" aria-keyshortcuts="Alt+ArrowLeft">
             <svg class="ico" aria-hidden="true"><use href="#i-back" /></svg>
           </button>
-          <button id="btn-reload" title="Reload" aria-label="Reload">
+          <button id="btn-reload" title="Reload (Ctrl+R)" aria-label="Reload" aria-keyshortcuts="Control+R">
             <svg class="ico" aria-hidden="true"><use href="#i-reload" /></svg>
           </button>
-          <button id="btn-grid" title="Grid view — watch up to 4 at once" aria-label="Grid view" aria-pressed="false">
+          <button id="btn-grid" title="Grid view — watch up to 4 at once (Ctrl+Shift+G)" aria-label="Grid view" aria-keyshortcuts="Control+Shift+G" aria-pressed="false">
             <svg class="ico" aria-hidden="true"><use href="#i-grid" /></svg>
           </button>
           <button id="btn-fullscreen" title="Fullscreen (F11)" aria-label="Fullscreen" aria-pressed="false">
@@ -139,6 +139,9 @@
           <button id="btn-settings" title="Settings">
             <svg class="ico gear" aria-hidden="true"><use href="#i-gear" /></svg>
             <span class="btn-label">Settings</span>
+          <!-- Read with the button's name, since the dot that says it on screen is only a colour.
+               renderer.js fills it in when an update is waiting. -->
+          <span id="settings-update-note" class="visually-hidden"></span>
           </button>
         </div>
       </div>
@@ -152,7 +155,7 @@
     <!-- Quick switch. With the sidebar resting off the edge, this is how a service is reached
          without going to fetch the sidebar first: type a few letters, Enter switches, Shift+Enter
          tiles it as another grid pane. -->
-    <div id="palette" class="palette" hidden role="dialog" aria-label="Quick switch">
+    <div id="palette" class="palette" hidden role="dialog" aria-modal="true" aria-label="Quick switch">
       <label class="palette-field">
         <svg class="ico" aria-hidden="true"><use href="#i-search" /></svg>
         <input
@@ -163,10 +166,20 @@
           spellcheck="false"
           placeholder="Switch to…"
           aria-label="Switch to service"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="palette-list"
+          aria-autocomplete="list"
         />
         <kbd aria-hidden="true">Esc</kbd>
       </label>
-      <ul id="palette-list" class="palette-list"></ul>
+      <!-- The keyboard never leaves the input, so the list is a listbox the input points into
+           (aria-activedescendant, set by renderer.js) — that is what lets a screen reader say
+           which service Enter would pick as the arrows move. -->
+      <ul id="palette-list" class="palette-list" role="listbox" aria-label="Services"></ul>
+      <!-- How many matched, said once typing settles. The list itself is not a live region: it is
+           rebuilt on every keystroke, and reading all of it each time would drown the typing. -->
+      <p id="palette-status" class="visually-hidden" role="status" aria-live="polite"></p>
       <p class="palette-hint">
         <span><kbd>↑</kbd><kbd>↓</kbd> choose</span>
         <span><kbd>Enter</kbd> switch</span>
@@ -184,6 +197,18 @@
       <div class="sheet-body">
         <p class="sheet-lede">Saved on this machine, and applied as soon as you change them.</p>
 
+        <!-- Shown only when this launch is running without Chromium's sandbox (state.sandboxOff).
+             Nothing here can switch it back on, so it is a note and not a setting: what it costs,
+             and the two ways out of it, both of which are the machine's to change. -->
+        <div id="sandbox-note" class="sheet-note" role="note" hidden>
+          <span class="sheet-note-title">Running without Chromium's sandbox</span>
+          This machine restricts unprivileged user namespaces (Ubuntu 23.10 and later, through
+          AppArmor's <code>apparmor_restrict_unprivileged_userns</code>, or a hardened kernel), so
+          the AppImage started with <code>--no-sandbox</code> and the service pages run with no OS
+          sandbox around them. An AppArmor profile that grants <code>userns</code> to the AppImage,
+          or turning that sysctl off, brings it back on the next start.
+        </div>
+
         <section class="settings-section">
           <h2>Privacy</h2>
           <div class="settings">
@@ -191,7 +216,7 @@
               <input type="checkbox" id="chk-adblock" />
               <span class="setting-text">
                 <span class="setting-title">Experimental ad blocker</span>
-                <span class="setting-sub" id="adblock-sub">Brave Experimental Adblock Rules</span>
+                <span class="setting-sub" id="adblock-sub">EasyList and EasyPrivacy, plus Brave's experimental rules</span>
               </span>
             </label>
 
@@ -341,6 +366,14 @@
               </span>
             </label>
 
+            <!-- Offered only once one of the two start-up switches above no longer matches what this
+                 run started with: "restart for this to take effect" with nothing to restart by
+                 means quitting from the tray and finding the AppImage again. -->
+            <div class="setting-extra" id="restart-extra" hidden>
+              <span id="restart-note">Changed since StreamHub started</span>
+              <button id="btn-restart" class="pill-btn" title="Quit and start StreamHub again">Restart now</button>
+            </div>
+
             <label class="setting" for="chk-mpv">
               <input type="checkbox" id="chk-mpv" />
               <span class="setting-text">
@@ -373,7 +406,7 @@
           <div class="setting update-row">
             <span class="setting-text">
               <span class="setting-title" id="update-title">StreamHub</span>
-              <span class="setting-sub" id="update-sub">Checking is manual — nothing is downloaded until you say so.</span>
+              <span class="setting-sub" id="update-sub">StreamHub looks for a new version in the background; nothing is downloaded until you say so.</span>
             </span>
             <button id="btn-update" title="Check for updates">Check for updates</button>
           </div>
@@ -389,9 +422,45 @@
         </button>
       </header>
       <div class="sheet-body">
-        <p id="removed-lede" class="sheet-lede">Click one to add it back to your list.</p>
-        <ul id="removed-list" class="services"></ul>
-        <p id="removed-empty" class="empty" hidden>Nothing removed. Services you remove show up here.</p>
+        <p class="sheet-lede">
+          Add a site of your own, or click a removed service to put it back in your list.
+        </p>
+
+        <!-- A site the built-in list does not have. main.js reads the address the way an address bar
+             does (no scheme is https), refuses anything that is not a web address, and opens the new
+             service at once — so on success the form is cleared and the sheet gets out of the way. -->
+        <section class="settings-section">
+          <h2>Add a site</h2>
+          <form id="add-site" class="add-site" autocomplete="off" novalidate>
+            <label class="add-site-field">
+              <span class="add-site-label">Name</span>
+              <input id="add-site-name" type="text" maxlength="40" spellcheck="false" placeholder="Pluto TV" />
+            </label>
+            <label class="add-site-field">
+              <span class="add-site-label">Address</span>
+              <input
+                id="add-site-url"
+                type="text"
+                inputmode="url"
+                maxlength="2048"
+                spellcheck="false"
+                placeholder="pluto.tv"
+                required
+              />
+            </label>
+            <div class="add-site-actions">
+              <p id="add-site-status" class="add-site-status" role="status" aria-live="polite"></p>
+              <button id="add-site-btn" type="submit" class="pill-btn">Add</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="settings-section">
+          <h2>Removed</h2>
+          <p id="removed-lede" class="section-note removed-lede">Click one to add it back to your list.</p>
+          <ul id="removed-list" class="services"></ul>
+          <p id="removed-empty" class="empty" hidden>Nothing removed. Services you remove show up here.</p>
+        </section>
       </div>
     </aside>
 
@@ -402,6 +471,11 @@
       <!-- Self-hosted services only (Jellyfin): the way back to the page that asks where the
            server is. Hidden on everything else, whose address is not the user's to choose. -->
       <button id="menu-server" class="context-item" role="menuitem" hidden>Change server…</button>
+      <!-- Grid mode only, and only on a service holding a pane: the way to close one where the
+           numbered badges are not drawn (the collapsed rail), and from the keyboard everywhere. -->
+      <button id="menu-close-pane" class="context-item" role="menuitem" hidden>Close its pane</button>
+      <!-- The row's own cross is hidden in grid mode and in the rail; this is there in both. -->
+      <button id="menu-remove" class="context-item danger" role="menuitem">Remove from list</button>
       <button id="menu-signout" class="context-item danger" role="menuitem">Sign out / clear data</button>
     </div>
 

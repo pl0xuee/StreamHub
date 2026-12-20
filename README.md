@@ -1,7 +1,7 @@
 # StreamHub
 
-One desktop app for the **official** streaming sites — Netflix, Prime Video, Disney+, Max,
-Hulu, YouTube, YouTube TV, Apple TV+, Paramount+, Peacock, Crunchyroll, Twitch, Rumble, Tubi,
+One desktop app for the **official** streaming sites — Netflix, Prime Video, Disney+, HBO Max,
+Hulu, YouTube, YouTube TV, Apple TV, Paramount+, Peacock, Crunchyroll, Twitch, Rumble, Tubi,
 your own **Jellyfin** server, and any others you add — instead of a drawer full of browser tabs.
 
 Each service loads its own website and plays through its own DRM. **No DRM is circumvented,
@@ -27,6 +27,12 @@ No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.App
   most others stop around 720p. Chrome and Firefox get the same treatment — it's a platform limit,
   not a bug. Non-DRM services (YouTube, Twitch, Rumble) go higher via their own quality menus.
 - **No offline downloads** — ECS has no persistent Widevine licenses on Linux.
+- **On some distros it runs without Chromium's sandbox.** The AppImage needs unprivileged user
+  namespaces for its sandbox, and when they are restricted — Ubuntu 23.10 and later do this through
+  AppArmor (`apparmor_restrict_unprivileged_userns`), as do hardened kernels — it starts with
+  `--no-sandbox` instead, and the service pages run with no OS sandbox around them. Settings says
+  so when it happens. The fix is on the machine's side: an AppArmor profile granting `userns` to
+  the AppImage, or turning the sysctl off (`sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`).
 - Linux only.
 
 ## Features
@@ -40,6 +46,13 @@ No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.App
 - Sidebar with one-click switching; drag to reorder, delete to a "Removed" list, click to
   restore. Collapses to an icon rail. Each service is shown with its own logo, learned from its
   site the first time you open it.
+- **Add your own sites** — Removed → "Add a site": a name and an address (`pluto.tv` is enough),
+  and it joins the sidebar with its own login, like the built-in ones.
+- **Keyboard** — `Ctrl+1`…`Ctrl+9` opens the Nth service, `Alt+Left` goes back, `Ctrl+Shift+B`
+  shows or hides the sidebar, `Ctrl+Shift+G` toggles grid view, `Ctrl+R` reloads. On a focused
+  sidebar row, `Alt+Up`/`Alt+Down` moves it and `Delete` removes it; on a grid tile, `Alt` and the
+  arrows move the pane and `Delete` closes it. The menu key or `Shift+F10` opens a row's right-click
+  menu, which also has "Remove from list" and "Close pane N".
 - **Quick switch** — `Ctrl+K`, a few letters, Enter. Shift+Enter tiles it as another grid pane.
   Works from inside a service too, not just when the sidebar is already open.
 - **Pause on switch** — leaving a service pauses its video, returning resumes it. The services you
@@ -49,11 +62,13 @@ No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.App
 - **Stays signed in**, per service, in isolated sessions. Popup sign-in ("Sign in with
   Google/Apple") works. Right-click a service to sign out and wipe its data.
 - **System media controls (MPRIS)** — the KDE/GNOME panel and lock screen drive playback.
-  Media keys work while the app is focused.
+  Media keys work while the app is focused. Next and previous seek ten seconds, except on a
+  Jellyfin episode playing in mpv with another queued behind it, where next goes to that episode.
 - **Grid view** — tile up to four services at once, the same one more than once if you like
-  (two streams side by side). The controls live in a small panel at the top of the window that
-  stays out of the way until you reach for it: drag a tile to move a pane and it keeps playing
-  where it lands. Choose packed, stacked or side-by-side.
+  (two streams side by side). The controls live in the sidebar while grid view is on: a preview
+  of the panes as they are tiled, the packed / stacked / side-by-side picker, and a numbered
+  badge on each service row that closes its pane. Drag a tile in the preview to move a pane and
+  it keeps playing where it lands.
 - **Full-window theater mode on YouTube** — the player takes the window to itself with the video
   centred in it, and the top bar hides until you reach for it. Scroll down as usual for the
   description and comments. On by default; the switch is in Settings.
@@ -84,7 +99,8 @@ No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.App
 - **Settings** (sidebar gear, or `Ctrl+,`) — a panel over the page rather than a second window:
   ad blocker, the YouTube, Twitch, Crunchyroll and Rumble theater modes, how the sidebar behaves, display size,
   playback, tray behaviour, updates. The removed list is a panel now too.
-- **Optional tray icon** — closing the window keeps a stream running.
+- **Optional tray icon** — closing the window keeps a stream running, and the tray menu's
+  **Play / Pause** stops and starts it without bringing the window back.
 
 ## Updating
 
@@ -96,6 +112,9 @@ The file is deliberately named `StreamHub.AppImage`, with no version in it, so u
 overwrite that one path and your desktop entry and dock icon keep working. Coming from an
 older `StreamHub-<version>.AppImage`, the update renames the file once and warns you first;
 repoint your shortcuts that one time and updates stop disturbing them.
+
+The app asks GitHub's releases API for the latest version shortly after it starts and every six
+hours after that. Only the release metadata is fetched — nothing is downloaded until you say so.
 
 Self-updating only works when running as the AppImage. Started any other way, the app sends
 you to the download page instead.
@@ -139,7 +158,10 @@ rather than seen. Settings → Playback → "Decode video on the graphics card" 
 for mpv as well as for the browser.
 
 The controls are drawn by mpv rather than by StreamHub's glass chrome, and mpv's usual keys work
-— space to pause, arrows to seek, `f` for fullscreen.
+— space to pause, arrows to seek, `f` for fullscreen. On top of those, `a` opens the audio track
+menu and `c` the subtitle menu (arrows, `Home`/`End` and `Enter` inside a menu), `Shift+N` goes to the
+next episode, and `k` picks "Watch credits" on the up-next card. A track picked there shows up in
+Jellyfin's own menus too.
 
 **`Esc` takes you back to the library.** So does `q`, which is rebound here: in a standalone mpv
 it would end the process, and while a film is playing mpv covers the whole content area with the
@@ -149,7 +171,7 @@ sidebar stepped aside, so that key is the way out rather than the way to quit. I
 Where you stopped is reported back to the server, so an item keeps its resume point, shows up
 under Continue Watching, and is marked played when it reaches the end.
 
-It needs mpv installed:
+It needs mpv installed (unless your build carries its own — see Development):
 
 | Distro | |
 | --- | --- |
@@ -180,6 +202,7 @@ Honest caveats:
   other services drop frames (see "Smooth video under XWayland" below) and answer by pausing and
   lowering the quality. X11 also lets any other X client on your machine read your keystrokes,
   including the ones you type into a service's sign-in page, which Wayland does not.
+- **mpv older than 0.35** works, but logs a warning and may lack some of the control features.
 - Linux only, like the rest of the app.
 
 ## Display scaling
@@ -269,11 +292,19 @@ login** — don't sync or commit that directory.
 
 ## Development
 
+Needs Node 22 or newer (24 LTS is what CI uses) — one of the build tools refuses anything older,
+so an install on the Node 20 many distros still ship fails in a way that does not say why.
+
 ```bash
 npm install     # downloads the castLabs ECS binary (bundles Widevine)
 npm start
+npm run check   # syntax-checks every source file and the scripts injected into pages
 npm run build   # -> dist/StreamHub.AppImage
 ```
+
+To ship mpv inside the AppImage, run `npm run stage:mpv` before `npm run build`; see
+[`build/stage-mpv.sh`](build/stage-mpv.sh) for the portability and licence caveats (mpv is GPL,
+and a build that carries it carries the obligations with it).
 
 The built-in service list is `DEFAULT_SERVICES` in [`src/services.js`](src/services.js) — add
 `{ id, name, url, color }` and it shows up, including for existing users, without disturbing

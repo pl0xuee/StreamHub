@@ -1,0 +1,21 @@
+# Weekly pull requests for what can be bumped automatically: the SHA-pinned actions in the
+# workflows (Dependabot updates the SHA and the "# vX.Y.Z" comment beside it together) and the npm
+# dependencies.
+#
+# Two things it cannot do, and that still need bumping by hand, together:
+#   * the castLabs Electron devDependency, which is a git URL
+#     (github.com/castlabs/electron-releases#vNN.N.N+wvcus) rather than a registry version;
+#   * `build.electronVersion` in package.json, which has to name the same version. (The Chrome
+#     version the app presents to sites needs nothing: src/services.js reads it from the running
+#     Electron.)
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly

@@ -78,11 +78,16 @@ function guardAgainstDbusCrashes() {
 }
 
 class Mpris {
-  // `controls` is the bridge to the app: playPause/play/pause/seek/raise/quit.
+  // `controls` is the bridge to the app: playPause/play/pause/seek/raise/quit, and optionally
+  // next/previous — see Next() below for what happens without them.
   constructor(controls) {
     this.controls = controls;
     this.bus = null;
     this.playing = false;
+    // Whether anything has played yet this session. Until it has there is nothing to be paused, and
+    // a panel showing StreamHub as a paused player from the moment it launched is a panel offering
+    // to resume something that never started.
+    this.started = false;
     this.title = 'StreamHub';
     this.service = '';
     // Whether the app has finished with this player, as opposed to it merely being off the bus for
@@ -201,18 +206,23 @@ class Mpris {
         Stop() {
           self.call('pause');
         },
-        // These sites have no notion of a next track, so the media keys are wired to seek
-        // instead — the same ±10s the app's own media-key handling does, so the hardware
-        // keys and the panel buttons agree rather than doing different things.
+        // The sites have no notion of a next track, so these seek instead — the same ±10s the
+        // app's own media-key handling does, so the hardware keys and the panel buttons agree
+        // rather than doing different things. The app can do better where there is a next track
+        // to go to (a Jellyfin episode with another queued behind it) by passing `next` and
+        // `previous`; they decide for themselves, seeking included, so the choice is made in one
+        // place for the panel and the keyboard alike.
         Next() {
-          self.call('seek', 10);
+          if (typeof self.controls.next === 'function') self.call('next');
+          else self.call('seek', 10);
         },
         Previous() {
-          self.call('seek', -10);
+          if (typeof self.controls.previous === 'function') self.call('previous');
+          else self.call('seek', -10);
         },
 
         get PlaybackStatus() {
-          return self.playing ? 'Playing' : 'Paused';
+          return self.status();
         },
         get Metadata() {
           return [
@@ -276,6 +286,12 @@ class Mpris {
     );
   }
 
+  // Playing, paused — or stopped, before anything has played at all. See `started`.
+  status() {
+    if (this.playing) return 'Playing';
+    return this.started ? 'Paused' : 'Stopped';
+  }
+
   // Run one of the app's controls for a D-Bus method call. Its own errors are caught and logged
   // here, inside the call: one escaping would carry dbus-native frames in its stack, and the crash
   // guard would mistake an app bug for a bad request — swallow it, and spend a bus restart on it.
@@ -296,6 +312,7 @@ class Mpris {
   // this used to try, against a return value dbus-native never gives. Nothing was ever sent.
   update({ playing, title, service }) {
     if (playing !== undefined) this.playing = playing;
+    if (this.playing) this.started = true;
     if (title !== undefined) this.title = title || 'StreamHub';
     if (service !== undefined) this.service = service || '';
     if (!this.bus) return;
@@ -308,7 +325,7 @@ class Mpris {
         [
           'org.mpris.MediaPlayer2.Player',
           [
-            ['PlaybackStatus', v('s', this.playing ? 'Playing' : 'Paused')],
+            ['PlaybackStatus', v('s', this.status())],
             [
               'Metadata',
               v('a{sv}', [

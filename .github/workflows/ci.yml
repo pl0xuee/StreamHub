@@ -1,0 +1,32 @@
+name: CI
+
+# The cheap check, on every push to main and every pull request: syntax-check every source file and
+# the scripts the app injects into pages (build/check-shell.js). It needs nothing installed — the
+# check uses only Node's builtins and package.json — so there is no `npm ci` here, and with it no
+# castLabs Electron download on every run. The release build (release.yml) is the full one.
+#
+# Actions are pinned to full commit SHAs with the release in a comment, as in release.yml, and
+# Dependabot (.github/dependabot.yml) keeps both files' pins current.
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes; keep the token out of .git/config
+
+      # The Node the release build uses, so a file that only parses on a newer one fails here first.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Syntax check
+        run: npm run check

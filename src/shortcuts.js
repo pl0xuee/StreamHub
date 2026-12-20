@@ -12,9 +12,12 @@ let registered = false;
  * is idempotent so repeated focus events are harmless.
  *
  * The keys go to `controls` rather than straight to a page, because what is in front may be mpv,
- * which no page can reach. Most web players have no real "next track", so next and previous seek.
+ * which no page can reach. Most web players have no real "next track", so next and previous seek —
+ * unless the caller passes `next`/`previous`, which then decide for themselves (a Jellyfin episode
+ * queued behind the film in mpv), the same ones MPRIS is given so the panel and the keys agree.
  *
- * @param {{ playPause: () => void, seek: (seconds: number) => void }} controls
+ * @param {{ playPause: () => void, seek: (seconds: number) => void,
+ *   next?: () => void, previous?: () => void }} controls
  */
 function registerMediaKeys(controls) {
   if (registered) return;
@@ -23,8 +26,12 @@ function registerMediaKeys(controls) {
   // tried again — so the keys stayed dead after that app had let go of them.
   const got = [
     globalShortcut.register('MediaPlayPause', () => controls.playPause()),
-    globalShortcut.register('MediaNextTrack', () => controls.seek(10)),
-    globalShortcut.register('MediaPreviousTrack', () => controls.seek(-10)),
+    globalShortcut.register('MediaNextTrack', () =>
+      controls.next ? controls.next() : controls.seek(10),
+    ),
+    globalShortcut.register('MediaPreviousTrack', () =>
+      controls.previous ? controls.previous() : controls.seek(-10),
+    ),
   ];
   registered = got.some(Boolean);
 }

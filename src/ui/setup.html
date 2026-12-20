@@ -45,7 +45,12 @@
       </form>
 
       <p id="status" class="status" role="status" aria-live="polite"></p>
-      <button id="anyway" type="button" class="ghost" hidden>Use that address anyway</button>
+      <div class="ghost-row">
+        <button id="anyway" type="button" class="ghost" hidden>Use that address anyway</button>
+        <!-- Changing the server only: the way out for someone who opened this to look, or by
+             mistake. It puts the address back as it was, without checking it again. -->
+        <button id="keep" type="button" class="ghost" hidden></button>
+      </div>
 
       <ul class="notes">
         <li>

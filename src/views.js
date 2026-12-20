@@ -1,10 +1,18 @@
 const path = require('path');
-const { WebContentsView, session, webFrameMain } = require('electron');
+const {
+  BrowserWindow,
+  Menu,
+  WebContentsView,
+  clipboard,
+  session,
+  shell,
+  webFrameMain,
+} = require('electron');
 const {
   CHROME_UA,
-  CHROME_MAJOR,
   CHROME_BRANDS,
   CHROME_FULL_VERSION_LIST,
+  CHROME_FULL_VERSION,
   FIREFOX_UA,
   CH_PLATFORM,
   isGoogleAuthHost,
@@ -63,7 +71,7 @@ function alignClientHints(ses) {
           headers[name] = CHROME_FULL_VERSION_LIST;
           break;
         case 'sec-ch-ua-full-version':
-          headers[name] = `"${CHROME_MAJOR}.0.0.0"`;
+          headers[name] = `"${CHROME_FULL_VERSION}"`;
           break;
         case 'sec-ch-ua-platform':
           headers[name] = `"${CH_PLATFORM}"`;
@@ -91,6 +99,122 @@ function isNavigable(url) {
   } catch {
     return false;
   }
+}
+
+// The narrower test for anything handed to the desktop: only an ordinary web address ever goes to
+// the user's browser. isNavigable also lets about:, blob: and data: through, which are fine inside
+// a view and meaningless — or worse — outside it.
+function isWebUrl(url) {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// Sign-in pages, by the names and paths they are conventionally given: accounts.google.com,
+// login.microsoftonline.com, appleid.apple.com, Facebook's /dialog/oauth and their kind. A popup
+// to one of these is a sign-in flow talking back to its opener, and has to stay a child window
+// however it was opened.
+const SIGN_IN_HOST = /^(accounts?|login|auth|signin|sso|id|idp|oauth|appleid)\./i;
+const SIGN_IN_PATH = /\/(o?auth2?|authorize|sign-?in|log-?in|sso)(\/|$)|\/ap\/signin|\/dialog\/oauth/i;
+
+function isSignInUrl(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return isGoogleAuthHost(u.hostname) || SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(u.pathname);
+}
+
+// Whether a window a page asked for belongs in the user's own browser rather than in the app.
+//
+// A popup that a sign-in flow opens with window.open(url, name, 'width=…') arrives as a
+// 'new-window' with features, and has to be a real child window: it talks back to its opener, and
+// that is how "Sign in with Google" finishes. An ordinary target=_blank link — a YouTube
+// description, a Twitch panel, a site's Help or Terms page — arrives as a tab with no features,
+// and opening that as a bare StreamHub window gave it no address bar, no back button and no way to
+// tell which site was asking for what, all while carrying the service's cookies. Those go to the
+// browser instead. A tab that turns out to be a sign-in page stays in the app, since some sign-in
+// flows open theirs without features too.
+function opensOutside({ url, disposition, features }) {
+  if (disposition !== 'foreground-tab' && disposition !== 'background-tab') return false;
+  if (features) return false;
+  if (!isWebUrl(url)) return false;
+  return !isSignInUrl(url);
+}
+
+// A right-click menu for a service view or one of its popups.
+//
+// Electron shows nothing on a right-click unless the app does, so without this a sign-in field
+// could not be pasted into from a password manager by mouse, a video title could not be copied,
+// and a link could not be copied or taken to the browser — only the keyboard shortcuts worked. A
+// site that draws its own menu (YouTube's player, say) cancels the event in the page, and then
+// this never fires, which is the right way round. Shift+F10 and the menu key arrive here too.
+//
+// Everything acts on the contents that was clicked, never on whatever happens to have focus.
+function attachContextMenu(wc, fallbackWindow) {
+  wc.on('context-menu', (_e, params) => {
+    const items = [];
+    const separate = () => {
+      if (items.length && items[items.length - 1].type !== 'separator') {
+        items.push({ type: 'separator' });
+      }
+    };
+    const flags = params.editFlags || {};
+
+    // Spelling first, where the eye already is. Only when the spellchecker is actually on — a
+    // misspelled word it was not asked to look for has no suggestions worth offering.
+    if (params.misspelledWord && wc.session.isSpellCheckerEnabled()) {
+      const suggestions = (params.dictionarySuggestions || []).slice(0, 5);
+      for (const word of suggestions) {
+        items.push({ label: word, click: () => wc.replaceMisspelling(word) });
+      }
+      if (!suggestions.length) items.push({ label: 'No suggestions', enabled: false });
+      items.push({
+        label: 'Add to dictionary',
+        click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord),
+      });
+      separate();
+    }
+
+    if (params.linkURL && isWebUrl(params.linkURL)) {
+      items.push({
+        label: 'Open link in browser',
+        click: () => shell.openExternal(params.linkURL).catch(() => {}),
+      });
+      items.push({ label: 'Copy link address', click: () => clipboard.writeText(params.linkURL) });
+      separate();
+    }
+
+    if (params.mediaType === 'image' && params.hasImageContents) {
+      items.push({ label: 'Copy image', click: () => wc.copyImageAt(params.x, params.y) });
+      separate();
+    }
+
+    if (params.isEditable) {
+      items.push(
+        { label: 'Cut', enabled: Boolean(flags.canCut), click: () => wc.cut() },
+        { label: 'Copy', enabled: Boolean(flags.canCopy), click: () => wc.copy() },
+        { label: 'Paste', enabled: Boolean(flags.canPaste), click: () => wc.paste() },
+        { type: 'separator' },
+        { label: 'Select all', enabled: Boolean(flags.canSelectAll), click: () => wc.selectAll() },
+      );
+    } else if (params.selectionText && flags.canCopy) {
+      items.push({ label: 'Copy', click: () => wc.copy() });
+    }
+
+    while (items.length && items[items.length - 1].type === 'separator') items.pop();
+    if (!items.length) return; // nothing to offer: no empty menu
+    // A popup is a window of its own; a service view lives in the app's window, which
+    // fromWebContents does not count as a BrowserWindow, hence the fallback.
+    const win = BrowserWindow.fromWebContents(wc) || fallbackWindow;
+    if (!win || win.isDestroyed()) return;
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
 }
 
 // JS injected to play, pause or toggle the currently visible <video>: a function, called with true
@@ -190,8 +314,21 @@ function guardPopup(win) {
   wc.on('will-frame-navigate', (details) => {
     if (!isNavigable(details.url)) details.preventDefault();
   });
-  wc.setWindowOpenHandler(({ url }) => (isNavigable(url) ? { action: 'allow' } : { action: 'deny' }));
+  // Ordinary links out of a popup go to the browser too, for the same reasons as from a view (see
+  // opensOutside). A sign-in popup that opens another keeps it a child window — of the app's
+  // window rather than of this popup, since a child closes with its parent and a flow that hands
+  // over to a second popup often closes the first.
+  wc.setWindowOpenHandler((details) => {
+    if (!isNavigable(details.url)) return { action: 'deny' };
+    if (opensOutside(details)) {
+      shell.openExternal(details.url).catch(() => {});
+      return { action: 'deny' };
+    }
+    const parent = (win.getParentWindow && win.getParentWindow()) || win;
+    return { action: 'allow', overrideBrowserWindowOptions: { parent } };
+  });
   wc.on('did-create-window', (child) => guardPopup(child));
+  attachContextMenu(wc, win);
 }
 
 // Install the permission policy on a service session, once.
@@ -214,6 +351,12 @@ const RESUME_JS = `(() => {
     if (r && r.catch) r.catch(() => {});
   }
 })()`;
+
+// The isolated world the enhancement controllers run in (see applyEnhancements). Any number that
+// nothing else claims: 0 is the page's own world and 999 is Electron's, where the preloads run.
+// The ad blocker's scriptlets go into the page's world, so they do not collide either. Each id is
+// one persistent world per document, which is what lets a re-run find the controller it left.
+const ENHANCE_WORLD_ID = 1001;
 
 // A thin dark gutter between grid panes, so tiled services read as separate rather than
 // bleeding into one another. The window's background colour shows through it.
@@ -482,7 +625,12 @@ class ViewManager {
     else if (isCrunchyrollHost(host)) source = crunchyrollControllerJs(this.enhance);
     else if (isRumbleHost(host)) source = rumbleControllerJs(this.enhance);
     if (!source) return; // every other service is loaded exactly as the site serves it
-    wc.executeJavaScript(source).catch(() => {});
+    // In a world of our own rather than the page's. The page shares the DOM with it — every
+    // element, class and DOM event the controllers work with — but not the JavaScript globals, so
+    // the site (or an ad or anti-adblock script it runs) can neither see window.__streamhubEnhance
+    // to fingerprint the app by, nor replace it to make the user's settings stop applying, nor
+    // patch the setInterval or MutationObserver the controllers call. See ENHANCE_WORLD_ID.
+    wc.executeJavaScriptInIsolatedWorld(ENHANCE_WORLD_ID, [{ code: source }]).catch(() => {});
   }
 
   // The user changed the enhancement settings. The controller applies and unapplies them in
@@ -572,6 +720,14 @@ class ViewManager {
           // eslint-disable-next-line no-nested-ternary
           setup ? 'setup-preload.js' : nativePlayer ? 'jellyfin-preload.js' : 'service-preload.js',
         ),
+        // A preload runs in the top frame only, unless this is on — and the identity it patches
+        // is read just as much from iframes: reCAPTCHA's checkbox, Google's one-tap, Crunchyroll's
+        // player. Without it those frames saw Electron's own brands under a Chrome header, and the
+        // Dolby correction never reached the one player it was written for. Despite the name it
+        // gives the frames no Node — the views stay sandboxed — only the preload. Service preload
+        // only: the setup and Jellyfin preloads bridge things to their page, and an iframe in it
+        // has no business getting that bridge as well.
+        nodeIntegrationInSubFrames: !setup && !nativePlayer,
         additionalArguments: nativePlayer
           ? [identityArg(), jellyfinArg(service.url)]
           : [identityArg()],
@@ -590,7 +746,7 @@ class ViewManager {
       // awake under a page with nothing playing.
       this.onMediaChange(view, null);
       // Where the service actually lives: wherever its address first landed, redirects and all —
-      // Max's play.max.com lands on hbomax.com. That, and not a sign-in page visited later, is the
+      // Max's old play.max.com address landed on hbomax.com. That, and not a sign-in page visited later, is the
       // site whose icon the sidebar may show for it (see icons.js).
       // Web addresses only: the offline page (below) is a file, and is no service's home.
       if (!view.__homeUrl && /^https?:/.test(url)) view.__homeUrl = url;
@@ -648,15 +804,27 @@ class ViewManager {
     // sever the opener and break the flow. The child carries the same session partition
     // and Chrome identity (UA + client hints via the shared session, userAgentData via
     // the preload), so the popup looks like the same browser. Non-web schemes are denied.
-    wc.setWindowOpenHandler(({ url }) => {
+    //
+    // Ordinary target=_blank links are the exception: they go to the user's browser (see
+    // opensOutside). The child is parented to the app's window, so it closes with it rather than
+    // being left behind as a stray window still signed in to the service.
+    wc.setWindowOpenHandler((details) => {
+      const { url } = details;
       if (!isNavigable(url)) return { action: 'deny' };
+      if (opensOutside(details)) {
+        shell.openExternal(url).catch(() => {});
+        return { action: 'deny' };
+      }
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
           autoHideMenuBar: true,
+          parent: this.win,
           webPreferences: {
             partition,
             preload: path.join(__dirname, 'service-preload.js'),
+            // So the identity patch reaches the popup's iframes too — see the view's own below.
+            nodeIntegrationInSubFrames: true,
             additionalArguments: [identityArg()],
             contextIsolation: true,
             nodeIntegration: false,
@@ -665,6 +833,8 @@ class ViewManager {
         },
       };
     });
+
+    attachContextMenu(wc, this.win);
 
     // The popup gets the same rules as the view that opened it. Its own window.open and its own
     // navigations are otherwise unguarded — a sign-in popup that opens another, or follows a link
@@ -1252,6 +1422,10 @@ class ViewManager {
       // The setup page makes no requests the blocker could touch, and reloading it throws away
       // whatever address is half-typed into it.
       if (view.__setupPage) continue;
+      // Nor the page under a film mpv is playing. Reloading it pulls jellyfin-web out from under
+      // its own player: the film plays on with no page to report its progress or to stop it from,
+      // and the Jellyfin page blocks no ads worth a reload for. See keepAlive in main.js.
+      if (this.keepAlive(view)) continue;
       this.reloadView(view);
     }
   }

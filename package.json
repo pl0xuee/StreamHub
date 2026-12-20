@@ -1,7 +1,7 @@
 {
   "name": "streamhub",
   "version": "0.8.1",
-  "description": "A desktop wrapper that hosts the official streaming websites (Netflix, Prime Video, Disney+, Max, Hulu, YouTube) behind one unified UI. Playback stays on each service's own site using its own DRM.",
+  "description": "A desktop wrapper that hosts the official streaming websites (Netflix, Prime Video, Disney+, HBO Max, Hulu, YouTube) behind one unified UI. Playback stays on each service's own site using its own DRM.",
   "main": "src/main.js",
   "author": "StreamHub",
   "license": "MIT",
@@ -15,10 +15,13 @@
     "build:pacman": "electron-builder --linux pacman",
     "build:win": "electron-builder --win nsis"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "devDependencies": {
     "@electron/fuses": "^2.1.3",
-    "electron": "https://github.com/castlabs/electron-releases#v45.2.1+wvcus",
-    "electron-builder": "^26.18.0"
+    "electron": "https://github.com/castlabs/electron-releases#v45.5.0+wvcus",
+    "electron-builder": "^26.18.1"
   },
   "allowScripts": {
     "electron": true
@@ -27,7 +30,7 @@
     "appId": "com.streamhub.app",
     "productName": "StreamHub",
     "electronDist": "node_modules/electron/dist",
-    "electronVersion": "45.2.1",
+    "electronVersion": "45.5.0",
     "toolsets": {
       "appimage": "1.0.3"
     },
@@ -79,7 +82,11 @@
   "dependencies": {
     "@ghostery/adblocker-electron": "^2.20.3",
     "@httptoolkit/dbus-native": "^0.1.5",
-    "electron-updater": "^6.8.11",
-    "tldts-experimental": "^7.6.4"
+    "electron-updater": "^6.8.12",
+    "tldts-experimental": "^7.6.10"
+  },
+  "overrides": {
+    "tar": "^8.1.10",
+    "semver@^7.0.0": "^7.8.6"
   }
 }

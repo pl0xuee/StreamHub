@@ -155,6 +155,22 @@ if (smoothPlaybackApplies && config.settings.smoothPlayback !== false) {
   app.commandLine.appendSwitch('disable-gpu-vsync');
 }
 
+// Whether this launch is running with Chromium's sandbox switched off.
+//
+// Nothing in the app asks for that, but the AppImage's own launcher does: AppRun probes for
+// unprivileged user namespaces (`unshare -Ur true`) and, when the probe fails, adds --no-sandbox to
+// the command line, because the setuid chrome-sandbox cannot help from a nosuid FUSE mount. Ubuntu
+// 23.10 and later fail that probe out of the box (AppArmor's apparmor_restrict_unprivileged_userns),
+// as do hardened kernels with unprivileged namespaces turned off. Every service page then runs with
+// no OS sandbox around it — the streaming sites, their ad scripts, the Jellyfin page — in the same
+// account as the logins and the Widevine module.
+//
+// Not something the app can undo from here: the fix is an AppArmor profile granting userns to the
+// AppImage, or the sysctl. So it is said, quietly — a line in the log and a note in Settings — and
+// never a dialog on every launch.
+const sandboxOff =
+  process.argv.includes('--no-sandbox') || app.commandLine.hasSwitch('no-sandbox');
+
 // Ask the compositor how big the monitor wants things, where Chromium cannot find out for itself.
 // Blocking and before ready, so the very first frame is drawn at the right size. See
 // display-scale.js for the desktop this exists for.
@@ -267,6 +283,7 @@ let pendingUpdate = null; // version string of a newer release we already know a
 let tray = null;
 let quitting = false; // distinguishes a real quit from a close-to-tray
 let sleepBlockerId = null; // powerSaveBlocker id held while something is playing
+let sleepBlockerType = null; // …and which kind of hold it is — see setPlaybackInhibitor
 let mediaPlaying = false; // is anything playing right now — drives the sidebar's house lights
 // The two things that can be playing, tracked apart so neither can cancel the other out: a
 // site's own <video> in a service view, and mpv on the Jellyfin player. See reportPlaying.
@@ -286,11 +303,17 @@ const stopReports = new Set();
 const QUIT_REPORT_GRACE_MS = 2500;
 // Set once the quit has waited, so the app.quit() that follows goes straight through.
 let quitDrained = false;
-// Telling the server where we have got to. jellyfin-web reports for players it runs itself, but
-// mpv is another process and the page cannot see its position — so without this an item has no
-// resume point and never gets marked watched. Built when a play starts, from credentials the
-// page hands over, so it follows whatever server and account the user is signed in to.
+// Telling the server where we have got to. jellyfin-web reports the start, progress and stop of a
+// player plugin itself, reading the position out of the mirror jellyfin-shell.js keeps from mpv's
+// 'timeupdate' events — so the start is left entirely to the page (a second one from here counted
+// every play twice). What this adds is what the page cannot be relied on for: progress straight
+// from mpv, the exact position on the stop, a stop when the page itself is gone (quit, a closed
+// pane), and marking an item watched that mpv ended a second short. Built when a play starts, from
+// credentials the page hands over, so it follows whatever server and account the user is signed in to.
 let jellyfinApi = null;
+// The title the page gave the film mpv is playing, for the desktop's media controls. The page's own
+// document title is only "Jellyfin" while mpv holds the film. Cleared when playback ends.
+let jellyfinTitle = null;
 
 function layout() {
   // Reachable from IPC as well as from window events, and the chrome view outlives the window by a
@@ -329,14 +352,45 @@ function mediaSeek(seconds) {
 // desktop sees no input for two hours, which is exactly when the screensaver fires — the
 // sites' own wake locks do not reliably carry through Electron, so hold one ourselves.
 // 'prevent-display-sleep' also implies preventing system suspend.
+//
+// Only while there is a picture to look at, though. With the window hidden in the tray or
+// minimised, what is playing is being listened to — a stream left running overnight, a mix in the
+// background — and keeping the monitor lit for it is a screen that never blanks with nothing on
+// it. Then the hold drops to 'prevent-app-suspension': the machine stays up so the sound does not
+// stop, and the display is free to sleep. The window's hide/show/minimize/restore events call back
+// in here, so a hold already taken changes kind as the window comes and goes.
+// The desktop's "next track" — the panel's button and the keyboard's key alike, so the two never
+// disagree. A Jellyfin film in front with an episode queued behind it goes to that episode; the
+// sites have no next track, so everything else seeks forward, as it always has. playNext() says
+// whether it took the request.
+function mediaNext() {
+  if (jellyfinPlayer && jellyfinPlayer.inFront() && jellyfinPlayer.playNext()) return;
+  mediaSeek(10);
+}
+
+// "Previous" has no episode to go back to (the page's queue is not ours to walk backwards), so it
+// seeks, wherever it is pressed.
+function mediaPrevious() {
+  mediaSeek(-10);
+}
+
 function setPlaybackInhibitor(playing) {
   if (playing) {
-    if (sleepBlockerId === null) sleepBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+    const unseen = !baseWindow || baseWindow.isDestroyed() || !baseWindow.isVisible() ||
+      baseWindow.isMinimized();
+    const wanted = unseen ? 'prevent-app-suspension' : 'prevent-display-sleep';
+    if (sleepBlockerId !== null && sleepBlockerType === wanted) return;
+    // Take the new one before letting the old one go, so there is no instant with neither held.
+    const previous = sleepBlockerId;
+    sleepBlockerId = powerSaveBlocker.start(wanted);
+    sleepBlockerType = wanted;
+    if (previous !== null) powerSaveBlocker.stop(previous);
     return;
   }
   if (sleepBlockerId !== null) {
     powerSaveBlocker.stop(sleepBlockerId);
     sleepBlockerId = null;
+    sleepBlockerType = null;
   }
 }
 
@@ -352,6 +406,14 @@ async function onPlaybackChange(playing) {
   // as the ad blocker's tally below.
   sendToUi('playback', playing);
   if (!mpris) return;
+
+  // A film in mpv is what is playing, whatever pane is focused: name it and Jellyfin, not the page
+  // in front — which is jellyfin-web's bare "Jellyfin", or another service's page in a grid.
+  const film = jellyfinService();
+  if (mpvPlaying && film && jellyfinPlayer && jellyfinPlayer.isActive()) {
+    mpris.update({ playing, title: jellyfinTitle || film.name, service: film.name });
+    return;
+  }
 
   const service = config.services.find((s) => s.id === activeServiceId);
   let title = service ? service.name : 'StreamHub';
@@ -639,6 +701,8 @@ function statePayload() {
     smoothPlayback: config.settings.smoothPlayback !== false,
     // The switch only means anything under XWayland, so the sheet hides it everywhere else.
     smoothPlaybackApplies,
+    // Running without Chromium's sandbox (see sandboxOff); the sheet explains why and what fixes it.
+    sandboxOff,
   };
 }
 
@@ -922,7 +986,10 @@ function createWindow() {
   // round. It only goes when mpv takes the screen, the same way it goes for a site in fullscreen.
   jellyfinPlayer.on('active', (on, was, reason) => {
     mpvPlaying = on;
-    if (!on) mpvPaused = false;
+    if (!on) {
+      mpvPaused = false;
+      jellyfinTitle = null;
+    }
     syncPlayer(); // the chrome, and whether the sidebar's edge sits beside a film
     reportPlaying();
     // The position is read off the player that raised this (`player`, above), not off the
@@ -1037,7 +1104,18 @@ function createWindow() {
     // Tell the page as well. jellyfin-web opened a playback session when it handed the item over,
     // and if it is never told the playback failed it leaves that session open and goes on showing
     // the item as playing.
-    sendToJellyfin({ type: 'error', message: (err && err.message) || 'playback failed' });
+    // With a code, so the page can tell a stream that did not arrive from a file mpv cannot read
+    // from mpv itself failing (see the 'error' case in jellyfin-shell.js) — and does not answer all
+    // three by asking the server for a transcode.
+    const code = err && typeof err.code === 'string' && ['network', 'decode', 'player'].includes(err.code)
+      ? err.code
+      : 'player';
+    sendToJellyfin({ type: 'error', code, message: (err && err.message) || 'playback failed' });
+  });
+  // The user picked another audio or subtitle track in mpv's own menus: tell the page, so its
+  // track menu and what it reports to the server say the same as what is being heard and shown.
+  jellyfinPlayer.on('tracks', (t) => {
+    sendToJellyfin({ type: 'tracks', audioIndex: t.audioIndex, subtitleIndex: t.subtitleIndex });
   });
   viewManager.glass = config.settings.glassSidebar !== false;
   // Raising a service view puts it above the chrome; this puts the chrome back on top.
@@ -1153,7 +1231,12 @@ function createWindow() {
   // other players (Spotify, etc.) when the app is in the background. The window opens
   // focused, so register now; then track focus/blur.
   const wireMediaKeys = () =>
-    registerMediaKeys({ playPause: () => mediaPlayPause(null), seek: (s) => mediaSeek(s) });
+    registerMediaKeys({
+      playPause: () => mediaPlayPause(null),
+      seek: (s) => mediaSeek(s),
+      next: mediaNext,
+      previous: mediaPrevious,
+    });
   wireMediaKeys();
   baseWindow.on('focus', wireMediaKeys);
   baseWindow.on('blur', unregisterMediaKeys);
@@ -1169,6 +1252,30 @@ function createWindow() {
     e.preventDefault();
     baseWindow.hide();
   });
+
+  // The window going out of sight — hidden to the tray, minimised — and coming back.
+  //
+  // Two things follow it. The sleep hold changes kind (see setPlaybackInhibitor): nothing on screen
+  // is nothing to keep the monitor lit for. And mpv's window goes with it: embedded, the film is
+  // drawn in a frameless, unmovable window of its own above this one, and neither Electron nor the
+  // X server reliably takes a child window down with its parent — closing to the tray could leave a
+  // borderless rectangle of film on the desktop that nothing can move, close or find. Hidden for a
+  // reason of its own, alongside the overlay and away reasons, so coming back only shows it if
+  // nothing else is still holding it down.
+  const windowOutOfSight = (gone) => {
+    setPlaybackInhibitor(mediaPlaying);
+    if (!jellyfinPlayer) return;
+    jellyfinPlayer.setHidden('window', gone);
+    if (!gone) syncPlayer();
+  };
+  baseWindow.on('hide', () => windowOutOfSight(true));
+  baseWindow.on('minimize', () => windowOutOfSight(true));
+  baseWindow.on('show', () => windowOutOfSight(false));
+  baseWindow.on('restore', () => windowOutOfSight(false));
+  // And focus, as a backstop: some window managers bring a minimised window back without a
+  // 'restore' Electron can see, and a window with the keyboard is a window on screen. Without it the
+  // film's window would stay down behind a window the user is looking at.
+  baseWindow.on('focus', () => windowOutOfSight(false));
 
   baseWindow.on('closed', () => {
     baseWindow = null;
@@ -1207,6 +1314,9 @@ function buildTray() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Show StreamHub', click: showWindow },
+      // The tray is there to keep a stream running with the window out of the way, so pausing it
+      // should not mean bringing the window back — nor depend on the panel having media controls.
+      { label: 'Play / Pause', click: () => mediaPlayPause(null) },
       { type: 'separator' },
       {
         label: 'Quit',
@@ -1244,7 +1354,24 @@ function openSheet(name) {
 
 // A tiny menu that keeps useful accelerators (F11 fullscreen, reload) without the
 // sprawling default template. autoHideMenuBar keeps it hidden until Alt is pressed.
+//
+// The toolbar's controls each have a key here too. With the sidebar resting off the edge by
+// default, a keyboard user otherwise had the palette and nothing else — and Back in particular is
+// a control a site may not offer an equivalent of at all.
 function buildAppMenu() {
+  // Ctrl+1 … Ctrl+9: the Nth service in the sidebar, as a browser's tabs. Read at the moment of the
+  // keystroke, so reordering or removing services needs no menu rebuild.
+  const serviceKeys = [];
+  for (let n = 1; n <= 9; n += 1) {
+    serviceKeys.push({
+      label: `Service ${n}`,
+      accelerator: `CmdOrCtrl+${n}`,
+      click: () => {
+        const service = config.services[n - 1];
+        if (service && viewManager) switchService(service.id);
+      },
+    });
+  }
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
@@ -1258,7 +1385,33 @@ function buildAppMenu() {
               if (viewManager) viewManager.reloadActive();
             },
           },
+          {
+            label: 'Back',
+            accelerator: 'Alt+Left',
+            click: () => {
+              if (viewManager) viewManager.goBack();
+            },
+          },
           { type: 'separator' },
+          {
+            label: 'Toggle Sidebar',
+            accelerator: 'CmdOrCtrl+Shift+B',
+            click: () => toggleSidebar(),
+          },
+          {
+            label: 'Grid',
+            accelerator: 'CmdOrCtrl+Shift+G',
+            click: () => {
+              if (viewManager) setGridMode(!gridMode);
+            },
+          },
+          { type: 'separator' },
+          ...serviceKeys,
+          { type: 'separator' },
+          {
+            label: 'Removed services',
+            click: () => openSheet('removed'),
+          },
           {
             label: 'Settings',
             accelerator: 'CmdOrCtrl+,',
@@ -1448,35 +1601,43 @@ function fromJellyfinView(event) {
   // and a Jellyfin view that has been navigated elsewhere could hold the real server in an
   // iframe, putting a live bridge inside a document tree someone else controls.
   //
-  // So: the top frame only, and where its origin can be read, it has to be the configured one.
-  // The origin is deliberately not required when it cannot be read yet: the shell is fetched
-  // from a preload at document start, when the frame may still be reporting about:blank, and
-  // refusing that would stop the feature working at all. The preload does its own origin check
-  // before exposing anything, so this is the second lock rather than the only one.
+  // So: the top frame only, and its origin has to be the configured one.
+  //
+  // The origin is the frame's committed security origin, not one parsed out of its URL. A preload
+  // only runs once a navigation has committed, so by the time anything here is asked the origin is
+  // already settled — and it is the honest answer where the URL is not: an about:blank document
+  // reports the origin of whoever made it, where its URL parses to the opaque 'null'. Reading the
+  // URL, and letting an unreadable or non-web origin through as "document start", meant a Jellyfin
+  // view sent to someone else's page could step onto about:blank and be waved past this lock. The
+  // preload does its own origin check before exposing anything; this is the second lock, and it
+  // has to hold on its own.
   const frame = event.senderFrame;
-  if (!frame) return true;
-  if (frame.parent) return false;
-  let origin = null;
+  if (!frame || frame.parent) return false;
+  const expected = jellyfinOrigin();
+  if (!expected) return false;
+  if (typeof frame.origin === 'string') return frame.origin === expected;
+  // A build without WebFrameMain.origin: the URL is all there is, and anything it cannot vouch
+  // for is refused rather than assumed.
   try {
-    origin = new URL(frame.url).origin;
+    const origin = new URL(frame.url).origin;
+    if (!origin.startsWith('http:') && !origin.startsWith('https:')) return false;
+    return origin === expected;
   } catch {
-    return true; // no readable URL yet — document start
+    return false;
   }
-  if (origin !== 'null' && (origin.startsWith('http:') || origin.startsWith('https:'))) {
-    return origin === jellyfinOrigin();
-  }
-  return true;
 }
 
 // Push player state back to the page, so jellyfin-web's own progress reporting and UI follow
 // what mpv is actually doing.
+//
+// Only to the pane the film belongs to. A grid can hold several Jellyfin panes, and each one's
+// jellyfin-web believes whatever it hears: broadcast, a pane that had played something earlier took
+// another pane's position for its own item's and reported it to the server — overwriting its
+// resume point — and moved its own queue on when the other film's next-episode button was pressed.
 function sendToJellyfin(event) {
-  const service = jellyfinService();
-  if (!service || !viewManager) return;
-  for (const view of viewManager.viewsForService(service.id)) {
-    const wc = view.webContents;
-    if (wc && !wc.isDestroyed()) wc.send('jellyfin-event', event);
-  }
+  const view = jellyfinOwnerView();
+  const wc = view && view.webContents;
+  if (wc && !wc.isDestroyed()) wc.send('jellyfin-event', event);
 }
 
 // The shell source, handed to the preload synchronously because the page reads window.NativeShell
@@ -1519,8 +1680,16 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
         // the time this answers, and with no event it waits for 'playing' indefinitely — which is
         // what pointing the page at a second server looked like: every play hung, silently.
         const expected = jellyfinOrigin();
+        // Said to the pane that asked, not to the film's owner: a refused play changes nothing
+        // about whose film is playing, and the pane that is playing it has nothing to hear.
         const refuse = () => {
-          sendToJellyfin({ type: 'error', message: 'StreamHub only plays from the server it is set up for' });
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('jellyfin-event', {
+              type: 'error',
+              code: 'refused',
+              message: 'StreamHub only plays from the server it is set up for',
+            });
+          }
           return false;
         };
         let target = null;
@@ -1531,6 +1700,14 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
         }
         if (!expected || target.origin !== expected) return refuse();
         if (target.protocol !== 'http:' && target.protocol !== 'https:') return refuse();
+        // Another pane's film is playing: stop it properly before this pane takes mpv over. Loading
+        // over it would leave that pane never told its film ended — still started, still reporting
+        // progress for its own item at whatever position mpv now has — and the server never sent
+        // the stop that writes its resume point. Stopped while it is still the owner, so the
+        // 'stopped' goes to the pane it belongs to.
+        if (jellyfinPlayer.isActive() && jellyfinOwnerId !== null && jellyfinOwnerId !== event.sender.id) {
+          await jellyfinPlayer.stop().catch(() => {});
+        }
         // This pane is the film's from now on: where it is tiled, whether it is on screen.
         jellyfinOwnerId = event.sender.id;
         syncPlayer();
@@ -1578,6 +1755,10 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
             language: s.language ? String(s.language) : '',
           }));
 
+        // Set before the play rather than after: mpv's 'active' arrives while play() is still
+        // running, and that is when the desktop's media controls are told what is playing.
+        jellyfinTitle = p.title ? String(p.title).slice(0, 200) : null;
+
         // The URL as parsed and checked above, not the string as sent: what mpv is given is then
         // exactly what was vetted.
         const started = await jellyfinPlayer.play(target.href, {
@@ -1610,21 +1791,10 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
           },
         });
 
-        // Tell the server we are playing. Failing this must not stop playback — the film still
-        // plays, it just will not show as a session — so it is fired and not awaited on.
-        if (started && jellyfinApi && p.itemId) {
-          jellyfinApi
-            .reportStart({
-              itemId: p.itemId,
-              mediaSourceId: p.mediaSourceId,
-              positionSeconds: Number.isFinite(startSeconds) ? startSeconds : 0,
-              audioStreamIndex: p.audioIndex,
-              subtitleStreamIndex: p.subtitleIndex,
-              playSessionId: p.playSessionId,
-              playMethod: p.playMethod,
-            })
-            .catch(() => {});
-        }
+        // No start report from here. jellyfin-web sends its own the moment this resolves
+        // (playbackmanager's onPlaybackStarted), for the same item, token and device — so the same
+        // server session — and the server counts every start it is sent: a second one here made
+        // each film's play count go up by two, and every webhook and scrobbler see two starts.
         return started;
       }
       // NOTE: every one of these is `return await`, deliberately. A bare `return somePromise`
@@ -1686,7 +1856,10 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
   }
 });
 
-onChrome('toggle-sidebar', () => {
+// The sidebar's collapse button, and Ctrl+Shift+B from the app menu.
+onChrome('toggle-sidebar', () => toggleSidebar());
+
+function toggleSidebar() {
   sidebarCollapsed = !sidebarCollapsed;
   // No layout call here: the renderer reports how much of the window the sidebar is holding once it
   // has re-rendered, and that is the one thing the docked inset is allowed to come from — see
@@ -1694,7 +1867,7 @@ onChrome('toggle-sidebar', () => {
   config.settings.sidebarCollapsed = sidebarCollapsed;
   persist();
   broadcast();
-});
+}
 
 // Reorder the enabled list to match the ids the sidebar sends after a drag.
 onChrome('reorder-services', (_e, orderedIds) => {
@@ -1755,6 +1928,84 @@ onChrome('restore-service', (_e, serviceId) => {
   // one so the content area isn't left blank; otherwise just refresh the lists.
   if (!activeServiceId) switchService(service.id);
   else broadcast();
+});
+
+// Add a site of the user's own — Pluto TV, Nebula, whatever the built-in list does not have. The
+// README has always promised "any others you add", and config.sanitize has always been able to
+// hold one; until now the only way in was hand-editing services.json.
+//
+// The address is read the way a browser's address bar reads it: no scheme means https, and only
+// http or https is accepted at all — a service view will load whatever it is given, and this one
+// arrives as typed text. Anything after a '#' is dropped; a login in the URL is refused rather than
+// saved in plain text in the config. The id carries a timestamp, so it can never land on one of
+// the shipped services' ids (or a removed custom one's) and inherit that service's partition or
+// its Widevine and self-hosted treatment; views.key() gives it a login partition of its own, and
+// its logo is learned on the first visit like any other.
+const CUSTOM_COLORS = ['#5aa9c9', '#c9805a', '#8a6bd1', '#5ac98f', '#c95a7d', '#c9b25a'];
+
+function readSiteAddress(input) {
+  if (typeof input !== 'string') return null;
+  let raw = input.trim();
+  if (!raw || raw.length > 2048) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `https://${raw}`;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (!url.hostname || url.username || url.password) return null;
+  url.hash = '';
+  return url;
+}
+
+handleChrome('add-service', (_e, name, input) => {
+  const url = readSiteAddress(input);
+  if (!url) return { ok: false, error: 'That cannot be read as a web address.' };
+  // Already in the list, or in the removed one: point at it rather than adding a twin that would
+  // share nothing with it — not even the login.
+  const same = (s) => {
+    try {
+      return new URL(s.url).origin === url.origin;
+    } catch {
+      return false;
+    }
+  };
+  const existing = config.services.find(same);
+  if (existing) return { ok: false, error: `${existing.name} is already in the sidebar.` };
+  const removed = config.removed.find(same);
+  if (removed) return { ok: false, error: `${removed.name} is in the removed list — restore it from there.` };
+
+  const host = url.hostname.replace(/^www\./, '');
+  const label = (typeof name === 'string' ? name.trim() : '').slice(0, 40) || host.slice(0, 40);
+  const slug = host.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'site';
+  const id = `custom-${slug}-${Date.now().toString(36)}`;
+  const count = config.services.length + config.removed.length;
+  const service = configStore.sanitize({
+    id,
+    name: label,
+    url: url.href,
+    color: CUSTOM_COLORS[count % CUSTOM_COLORS.length],
+  });
+  if (!service) return { ok: false, error: 'That cannot be read as a web address.' };
+  config.services.push(service);
+  persist();
+  // Opened at once: adding a site is asking to go there, and its first visit is what signs in and
+  // teaches the sidebar its logo. switchService persists and broadcasts on its own.
+  switchService(service.id);
+  return { ok: true, id: service.id };
+});
+
+// Quit and start again — the settings that are launch flags (hardware decoding, smooth playback)
+// offer it once they are changed. Inside an AppImage app.relaunch() would start the mounted copy,
+// which is unmounted as this one exits, so the AppImage itself is started instead, the same way an
+// installed update is (see relaunchAfterExit).
+handleChrome('restart-app', () => {
+  quitting = true;
+  if (process.env.APPIMAGE) relaunchAfterExit(process.env.APPIMAGE);
+  else app.relaunch();
+  app.quit();
 });
 
 // ---- Self-hosted services (Jellyfin) ----
@@ -1955,13 +2206,17 @@ handleChrome('set-glass-sidebar', (_e, on) => {
 // state it actually reached rather than the one that was asked for, so the checkbox can
 // snap back instead of lying.
 handleChrome('set-adblock', async (_e, on) => {
+  const was = adblocker.status().enabled;
   const enabled = await adblocker.setEnabled(on);
   config.settings.adblock = enabled;
   persist();
   if (enabled) startAdblockStats();
   else stopAdblockStats();
-  // Blocking only affects requests made from now on, so re-fetch what is already rendered.
-  viewManager.reloadAll();
+  // Blocking only affects requests made from now on, so re-fetch what is already rendered — but
+  // only if blocking actually changed. A switch that snapped back (ticked offline, the engine
+  // download failed) changed nothing, and reloading every service for it cut off whatever was
+  // playing for no effect at all.
+  if (enabled !== was) viewManager.reloadAll();
   broadcast();
   return adblocker.status();
 });
@@ -2001,6 +2256,14 @@ handleChrome('clear-service-data', async (_e, serviceId) => {
     cancelId: 1,
   });
   if (r.response !== 0) return false;
+  // Signing out of Jellyfin ends the film mpv is playing from it, while the client that reports the
+  // stop still holds the account being signed out of — and then that client goes too. A Jellyfin
+  // token is a session on the server, not a cookie: wiping the page's storage does not revoke it,
+  // so a client kept here would go on reporting as the user who just signed out.
+  if (service.selfHosted) {
+    if (jellyfinPlayer && jellyfinPlayer.isActive()) await jellyfinPlayer.stop().catch(() => {});
+    jellyfinApi = null;
+  }
   await viewManager.clearServiceData(service);
   return true;
 });
@@ -2123,9 +2386,19 @@ function openDownloadPage(url) {
 
 // Ask GitHub what the newest release is, without downloading anything. Used for the
 // fallback path, where we only need a version number and a page to send the user to.
+//
+// With a deadline of its own. Node's fetch has none worth the name — on a connection that has
+// stalled rather than been refused (a captive portal, a half-open socket) it waits out a five-minute
+// headers timeout — and for all that time the check counts as in flight: the button sits on
+// "Checking…" and every further click is turned away as busy. Same reasoning as FETCH_TIMEOUT_MS in
+// adblock.js. A timeout throws like any other failure, so the interactive check offers the download
+// page and the quiet one keeps what it already knew.
+const RELEASE_CHECK_TIMEOUT_MS = 15000;
+
 async function fetchLatestRelease() {
   const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'StreamHub' },
+    signal: AbortSignal.timeout(RELEASE_CHECK_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`GitHub returned ${res.status}`);
   const data = await res.json();
@@ -2210,14 +2483,29 @@ function relaunchAfterExit(appImagePath) {
   // failure the user sees is an app that quits to install an update and never comes back.
   delete env.CHROME_DESKTOP;
 
+  // The successor is started with the arguments this one was given. They are how the user asked
+  // for X11 (--ozone-platform=x11, which embedded mpv and the XWayland and Hyprland handling all key
+  // off) or named a keyring (--password-store, which decides whether the cookies can be decrypted
+  // at all) — coming back without them is coming back as a different app, or signed out.
+  // app.relaunch(), the path outside an AppImage, keeps argv the same way.
+  //
+  // Two kinds are left behind: Chromium's own --type= (never on a browser process's line, but
+  // cheap to be sure of), and --no-sandbox, which the AppImage's AppRun adds by itself when this
+  // machine needs it — passing ours on would switch the sandbox off on a machine that has since
+  // stopped needing that.
+  const args = process.argv
+    .slice(1)
+    .filter((a) => typeof a === 'string' && !a.startsWith('--type=') && a !== '--no-sandbox');
+
   const child = spawn(
     '/bin/sh',
     [
       '-c',
-      'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2"',
+      'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; shift; exec "$@"',
       'streamhub-relaunch', // $0
       String(process.pid), //  $1: wait for us to exit…
-      appImagePath, //         $2: …then become the new build
+      appImagePath, //         $2: …then become the new build…
+      ...args, //              $3…: …started the way this one was
     ],
     {
       detached: true, // its own session, so our exit doesn't take it down with us
@@ -2408,6 +2696,14 @@ app.whenReady().then(async () => {
   // A losing instance has already called app.quit() above. Should it get here first anyway, stop
   // before Widevine, the config and the service views — none of the profile may be touched.
   if (!gotInstanceLock) return;
+  if (sandboxOff) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      '[sandbox] running with --no-sandbox: unprivileged user namespaces are unavailable here ' +
+        '(on Ubuntu 23.10+, AppArmor restricts them), so service pages are not OS-sandboxed. ' +
+        'An AppArmor profile granting userns to the AppImage restores the sandbox.',
+    );
+  }
   // Download + verify the Widevine CDM bundled by castLabs ECS before any playback.
   // If it fails (offline, flaky network, castLabs outage) the window must still open; the
   // user is told when they open a service that needs it (warnWidevineIfNeeded).
@@ -2467,6 +2763,8 @@ app.whenReady().then(async () => {
       play: () => mediaPlayPause(true),
       pause: () => mediaPlayPause(false),
       seek: (seconds) => mediaSeek(seconds),
+      next: mediaNext,
+      previous: mediaPrevious,
       raise: () => showWindow(),
       quit: () => {
         quitting = true;

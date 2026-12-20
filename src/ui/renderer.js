@@ -16,6 +16,11 @@ const menuTitleEl = document.getElementById('menu-title');
 const menuAdblockEl = document.getElementById('menu-adblock');
 const menuServerEl = document.getElementById('menu-server');
 const menuSignoutEl = document.getElementById('menu-signout');
+const menuRemoveEl = document.getElementById('menu-remove');
+const menuClosePaneEl = document.getElementById('menu-close-pane');
+const removedBtn = document.getElementById('btn-removed');
+const settingsNoteEl = document.getElementById('settings-update-note');
+const paletteStatusEl = document.getElementById('palette-status');
 
 let state = {
   services: [],
@@ -157,6 +162,9 @@ function makeServiceEl(svc) {
   li.setAttribute('role', 'button');
   // Named outright: in the collapsed rail the label is hidden and the row would read as its initial.
   li.setAttribute('aria-label', svc.name);
+  // The keys that do on a focused row what the mouse does with a drag and the cross (see the
+  // keydown handler below). Declared rather than put in the tooltip, which is already busy.
+  li.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown Delete');
   if (isSelected(svc.id)) li.setAttribute('aria-current', 'true');
   brand(li, svc);
   // The label is dropped in the collapsed rail, which leaves only a coloured initial —
@@ -187,6 +195,10 @@ function makeServiceEl(svc) {
   del.className = 'del';
   del.title = `Remove ${svc.name}`;
   del.setAttribute('aria-label', del.title);
+  // A mouse affordance only. It sits inside a row that is itself a button, and a control nested in
+  // a control is one a screen reader may flatten into the row's name or never reach — so it is not
+  // a stop of its own: Delete on the row, or Remove from list in its menu, is the keyboard's way.
+  del.tabIndex = -1;
   del.appendChild(svgIcon('close'));
   del.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -216,6 +228,9 @@ function makeServiceEl(svc) {
       // The sole remaining pane cannot be closed — an empty grid would show nothing, and the
       // grid toggle is the way out of the mode. Say so rather than offering a dead button.
       num.disabled = last;
+      // Out of the tab order for the same reason as the cross above; the menu's Close its pane is
+      // the keyboard's way to it.
+      num.tabIndex = -1;
       num.title = last
         ? 'The last pane — turn grid view off to leave it'
         : `Close pane ${pane.position} (${svc.name})`;
@@ -239,6 +254,21 @@ function makeServiceEl(svc) {
       e.preventDefault();
       if (state.gridMode) window.shell.addGridPane(svc.id);
       else window.shell.switchService(svc.id);
+    } else if (e.key === 'Delete' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      // The cross, from the keyboard. Focus moves to the row that takes this one's place once the
+      // list comes back without it (see renderServices).
+      e.preventDefault();
+      window.shell.removeService(svc.id);
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      // Dragging, for a keyboard: one place up or down. The row keeps the focus through the
+      // rebuild, because renderServices puts it back by id rather than by position.
+      e.preventDefault();
+      const ids = state.services.map((s) => s.id);
+      const at = ids.indexOf(svc.id);
+      const to = at + (e.key === 'ArrowUp' ? -1 : 1);
+      if (at === -1 || to < 0 || to >= ids.length) return;
+      [ids[at], ids[to]] = [ids[to], ids[at]];
+      window.shell.reorderServices(ids);
     }
   });
   li.addEventListener('contextmenu', (e) => {
@@ -323,6 +353,13 @@ function renderGridPreview() {
   gridPanelEl.hidden = !state.gridMode;
   if (gridPanelEl.hidden) return;
 
+  // The tiles are rebuilt on every broadcast, and a tile just moved with Alt and an arrow is one
+  // of them — note which pane had the keyboard (and where), so it can be handed straight back.
+  const had = document.activeElement;
+  const focusTile = had && gridPreviewEl.contains(had) ? had.closest('.pane-tile') : null;
+  const focusPaneId = focusTile ? focusTile.dataset.paneId : null;
+  const focusIndex = focusTile ? Array.from(gridPreviewEl.children).indexOf(focusTile) : -1;
+
   gridPreviewEl.dataset.layout = state.gridLayout || 'auto';
   gridPreviewEl.replaceChildren();
 
@@ -335,6 +372,15 @@ function renderGridPreview() {
     tile.draggable = true;
     brand(tile, svc);
     tile.title = `Pane ${i + 1}: ${svc.name} — drag to move it`;
+    // Reachable from the keyboard too: Alt and the arrows move it, Delete closes it. Named for a
+    // screen reader, which would otherwise hear a number and an initial.
+    tile.tabIndex = 0;
+    tile.setAttribute('role', 'button');
+    tile.setAttribute('aria-label', `Pane ${i + 1}: ${svc.name}`);
+    tile.setAttribute(
+      'aria-keyshortcuts',
+      panes.length < 2 ? 'Alt+ArrowLeft Alt+ArrowRight' : 'Alt+ArrowLeft Alt+ArrowRight Delete',
+    );
 
     const num = document.createElement('span');
     num.className = 'pane-tile-num';
@@ -352,12 +398,34 @@ function renderGridPreview() {
     close.title = `Close pane ${i + 1} (${svc.name})`;
     close.setAttribute('aria-label', close.title);
     close.hidden = panes.length < 2;
+    close.tabIndex = -1; // inside the tile, which is the stop; Delete on it does the same
     close.addEventListener('click', (e) => {
       e.stopPropagation();
       window.shell.removeGridPane(pane.paneId);
     });
 
     tile.append(num, mark, close);
+    tile.addEventListener('keydown', (e) => {
+      if (e.target !== tile || e.ctrlKey || e.metaKey) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.altKey) {
+        e.preventDefault();
+        if (panes.length >= 2) window.shell.removeGridPane(pane.paneId);
+        return;
+      }
+      if (!e.altKey) return;
+      // Earlier or later in the tiling order. Up and Down mean the same as Left and Right: in a
+      // stacked layout they are the directions that match the screen, and in the others there is
+      // still only one order to move along, so either pair does the obvious thing.
+      const back = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+      const fwd = e.key === 'ArrowRight' || e.key === 'ArrowDown';
+      if (!back && !fwd) return;
+      e.preventDefault();
+      const ids = panes.map((p) => p.paneId);
+      const to = i + (back ? -1 : 1);
+      if (to < 0 || to >= ids.length) return;
+      [ids[i], ids[to]] = [ids[to], ids[i]];
+      window.shell.reorderGridPanes(ids);
+    });
     tile.addEventListener('dragstart', () => {
       dragging = true;
       dropped = false;
@@ -384,6 +452,16 @@ function renderGridPreview() {
   // pane whose service has gone is skipped, and a template expecting a tile that is not there would
   // lay out around a hole.
   gridPreviewEl.dataset.count = String(gridPreviewEl.children.length);
+
+  // Back to the same pane wherever it has moved to; if it has just been closed, to the one that
+  // took its place, so closing several in a row does not mean finding the preview again each time.
+  if (focusTile) {
+    const tiles = Array.from(gridPreviewEl.children);
+    const again =
+      tiles.find((t) => t.dataset.paneId === focusPaneId) ||
+      tiles[Math.min(focusIndex, tiles.length - 1)];
+    if (again) again.focus({ preventScroll: true });
+  }
 }
 
 // The tiles in reading order, grouped into rows by their top edge. The preview is a real two-
@@ -443,8 +521,15 @@ gridPreviewEl.addEventListener('dragover', (e) => {
 });
 
 // ---- Per-service context menu (right-click a row) ----
-// The row a keyboard-opened menu came from, to hand the keyboard back to when it closes.
-let menuOpener = null;
+// The row a keyboard-opened menu came from, to hand the keyboard back to when it closes. Kept as
+// the service's id rather than the element: every state broadcast rebuilds the rows, so the
+// element the menu was opened from is usually gone by the time Escape is pressed.
+let menuOpenerId = null;
+
+// The row for a service as the list stands now, whichever rebuild drew it.
+function rowFor(id) {
+  return id ? listEl.querySelector(`.service[data-id="${CSS.escape(id)}"]`) : null;
+}
 
 // The menu's items that can be chosen right now, in order.
 function menuItems() {
@@ -457,8 +542,8 @@ function closeServiceMenu() {
   // has just clicked a button on, 180ms later, with the pointer still sitting on it.
   if (menuEl.hidden) return;
   // Only if the keyboard is still in the menu: a click somewhere else has put focus where it wants.
-  const opener = menuEl.contains(document.activeElement) ? menuOpener : null;
-  menuOpener = null;
+  const opener = menuEl.contains(document.activeElement) ? rowFor(menuOpenerId) : null;
+  menuOpenerId = null;
   menuEl.hidden = true;
   menuServiceId = null;
   menuWanted = null;
@@ -488,6 +573,17 @@ function openServiceMenu(svc, x, y, opener = null) {
   menuServerEl.hidden = !svc.selfHosted;
   menuServerEl.title = svc.url ? `Currently ${svc.url}` : '';
 
+  // Grid mode only, on a service that holds a pane. Its last pane is the grid's last pane when
+  // nothing else is tiled, and that one stays — the same rule the badges and tiles follow.
+  const panes = state.gridMode ? panesFor(svc.id) : [];
+  menuClosePaneEl.hidden = !panes.length;
+  // Named by number, which is how the badges and the preview tiles name it too.
+  menuClosePaneEl.textContent = panes.length ? `Close pane ${panes[panes.length - 1].position}` : 'Close its pane';
+  const lastPane = (state.gridPanes || []).length < 2;
+  menuClosePaneEl.disabled = lastPane;
+  menuClosePaneEl.title = lastPane ? 'The last pane — turn grid view off to leave it' : '';
+  menuRemoveEl.textContent = `Remove ${svc.name} from list`;
+
   menuEl.hidden = false;
   document.body.classList.add('menu-open');
   menuWanted = { x, y };
@@ -500,7 +596,7 @@ function openServiceMenu(svc, x, y, opener = null) {
   // clamped into it. The request lands a frame or two later, hence the reposition on resize.
   syncChromeRegion();
   positionMenu();
-  menuOpener = opener;
+  menuOpenerId = opener ? svc.id : null;
   if (opener) {
     const first = menuItems()[0];
     if (first) first.focus();
@@ -541,6 +637,26 @@ menuServerEl.addEventListener('click', () => {
   else if (!panesFor(id).length && !state.gridFull) window.shell.addGridPane(id);
 });
 
+// The row's cross, for where the cross is not drawn — grid mode and the collapsed rail — and for
+// the keyboard everywhere. main.js's remove-service already copes with the service holding panes
+// or being the one on screen.
+menuRemoveEl.addEventListener('click', () => {
+  const id = menuServiceId;
+  closeServiceMenu();
+  if (id) window.shell.removeService(id);
+});
+
+// The numbered badge, likewise: the most recently placed of this service's panes, which is the one
+// the badge furthest along the row would have closed.
+menuClosePaneEl.addEventListener('click', () => {
+  const id = menuServiceId;
+  closeServiceMenu();
+  const panes = id ? panesFor(id) : [];
+  if (panes.length && (state.gridPanes || []).length >= 2) {
+    window.shell.removeGridPane(panes[panes.length - 1].paneId);
+  }
+});
+
 menuSignoutEl.addEventListener('click', () => {
   const id = menuServiceId;
   closeServiceMenu();
@@ -568,14 +684,27 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  // The right-click menu walks with the arrows, wrapping at either end.
-  if (!menuEl.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+  // The right-click menu walks with the arrows, wrapping at either end; Home and End jump to
+  // either end, as a menu's keys do everywhere else.
+  if (!menuEl.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
     const items = menuItems();
     if (!items.length) return;
     e.preventDefault();
-    const at = items.indexOf(document.activeElement);
-    const step = e.key === 'ArrowDown' ? 1 : -1;
-    items[(at + step + items.length) % items.length].focus();
+    if (e.key === 'Home') items[0].focus();
+    else if (e.key === 'End') items[items.length - 1].focus();
+    else {
+      const at = items.indexOf(document.activeElement);
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      items[(at + step + items.length) % items.length].focus();
+    }
+    return;
+  }
+  // Tab out of a menu is leaving it, as it is in any other menu: close it and hand the keyboard
+  // back to the row, rather than letting focus wander into the sidebar with the menu still up.
+  // A menu opened with the mouse never had the keyboard, so there Tab carries on where it was going.
+  if (!menuEl.hidden && e.key === 'Tab') {
+    if (menuEl.contains(document.activeElement)) e.preventDefault();
+    closeServiceMenu();
     return;
   }
 
@@ -629,13 +758,20 @@ function renderServices() {
   const row = active && listEl.contains(active) ? active.closest('.service') : null;
   const focusId = row ? row.dataset.id : null;
   const focusPart = row && active !== row ? active.className : null;
+  const focusIndex = row ? Array.from(listEl.children).indexOf(row) : -1;
   listEl.innerHTML = '';
   for (const svc of state.services) listEl.appendChild(makeServiceEl(svc));
   if (focusId) {
-    const again = Array.from(listEl.children).find((c) => c.dataset.id === focusId);
-    const target = again && focusPart ? again.querySelector('.' + focusPart.split(' ')[0]) : again;
+    const rows = Array.from(listEl.children);
+    const again = rows.find((c) => c.dataset.id === focusId);
+    // The part that had focus may be gone while its row is not — the last badge of a pane just
+    // closed — and then the row itself is the place to be, not the top of the list. A row that has
+    // gone altogether (removed) hands over to whichever row now stands where it stood.
+    const target =
+      (again && focusPart && again.querySelector('.' + focusPart.split(' ')[0])) ||
+      again ||
+      rows[Math.min(focusIndex, rows.length - 1)];
     if (target) target.focus({ preventScroll: true });
-    else if (listEl.firstElementChild) listEl.firstElementChild.focus({ preventScroll: true });
   }
 }
 
@@ -650,8 +786,11 @@ function afterDrag() {
 function setCollapsed(collapsed) {
   document.body.classList.toggle('collapsed', Boolean(collapsed));
   const btn = document.getElementById('btn-collapse');
-  btn.title = collapsed ? 'Show sidebar' : 'Hide sidebar';
-  btn.setAttribute('aria-label', btn.title);
+  const name = collapsed ? 'Show sidebar' : 'Hide sidebar';
+  // The key in the tooltip, where a mouse user will find it; the name stays the bare action, and
+  // the key is declared to assistive tech by aria-keyshortcuts in index.html.
+  btn.title = `${name} (Ctrl+Shift+B)`;
+  btn.setAttribute('aria-label', name);
 }
 
 // An update is announced here but installed in the settings window, so the sidebar's job is
@@ -661,6 +800,9 @@ function renderUpdateBadge() {
   const version = state.updateAvailable;
   settingsBtn.classList.toggle('has-update', Boolean(version));
   settingsBtn.title = version ? `Settings — update to v${version} available` : 'Settings';
+  // The title above never reaches a screen reader on the expanded sidebar — the visible word
+  // "Settings" is the button's name there, and outranks it — so the news rides in the name itself.
+  settingsNoteEl.textContent = version ? `, update to v${version} available` : '';
   // The gear's label is dropped in the collapsed rail, so mark the body too: that lets the
   // rail put the dot on the version instead, rather than leaving the update unmentioned
   // until the sidebar is opened again.
@@ -674,8 +816,8 @@ function renderGridToggle() {
   gridBtn.classList.toggle('active', on);
   gridBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
   gridBtn.title = on
-    ? 'Grid view on — click a service to add a pane, a number to close one'
-    : 'Grid view — watch up to 4 at once';
+    ? 'Grid view on — click a service to add a pane, a number to close one (Ctrl+Shift+G)'
+    : 'Grid view — watch up to 4 at once (Ctrl+Shift+G)';
   document.body.classList.toggle('grid-mode', on);
   // With four panes tiled there is nothing more to add, so the rows stop reading as add targets
   // and the hint says why — better than clicks that silently do nothing.
@@ -683,7 +825,7 @@ function renderGridToggle() {
   document.body.classList.toggle('grid-full', full);
   document.getElementById('grid-hint').textContent = full
     ? 'All four panes are in use. Close one to add another.'
-    : 'Click a service to add a pane. Drag a tile to move it.';
+    : 'Click a service to add a pane. Drag a tile, or Alt and the arrows, to move it.';
 
   // Mark the arrangement in use. With a single pane there is nothing to arrange, so the choice is
   // disabled rather than hidden — it keeps the sidebar from reflowing as panes come and go.
@@ -885,8 +1027,16 @@ function closeSheet() {
   releasePeek();
   const opener = sheetOpener;
   sheetOpener = null;
-  if (opener && opener.isConnected && typeof opener.focus === 'function') {
+  // Back to the sidebar control that opened it, if one did. Raised from the app menu or with
+  // Ctrl+, from inside a service, nothing here had the keyboard — main.js handed it to the chrome
+  // just to open the sheet — and "back" to <body> would leave Space and the arrows going nowhere,
+  // in a chrome view that may be down to the edge strip. That keyboard belongs to the page, as it
+  // does when the quick switch closes. (An opener that was the quick switch's input is the same
+  // case: that input is hidden now.)
+  if (opener && opener !== document.body && opener.isConnected && sidebarEl.contains(opener)) {
     opener.focus({ preventScroll: true });
+  } else if (!paletteOpen && window.shell.focusPage) {
+    window.shell.focusPage();
   }
 }
 
@@ -906,6 +1056,20 @@ function paletteMatches() {
   return q ? all.filter((s) => s.name.toLowerCase().includes(q)) : all;
 }
 
+// What the quick switch last said aloud, so the same count is not announced again on every
+// keystroke that leaves it unchanged — and the timer that waits for typing to settle before it does.
+let paletteSaid = '';
+let paletteSayTimer = null;
+
+function sayPalette(text) {
+  clearTimeout(paletteSayTimer);
+  paletteSayTimer = setTimeout(() => {
+    if (!paletteOpen || text === paletteSaid) return;
+    paletteSaid = text;
+    paletteStatusEl.textContent = text;
+  }, 350);
+}
+
 function renderPalette() {
   const matches = paletteMatches();
   if (paletteIndex >= matches.length) paletteIndex = Math.max(0, matches.length - 1);
@@ -913,15 +1077,27 @@ function renderPalette() {
   if (!matches.length) {
     const li = document.createElement('li');
     li.className = 'palette-empty';
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-disabled', 'true');
     li.textContent = (state.services || []).length
       ? 'No service by that name.'
       : 'No services in your list — add one back from Removed.';
     paletteListEl.appendChild(li);
+    // Nothing for Enter to pick, so nothing for the input to point at.
+    paletteInputEl.removeAttribute('aria-activedescendant');
+    sayPalette(li.textContent);
     return;
   }
+  sayPalette(matches.length === 1 ? '1 service' : `${matches.length} services`);
   matches.forEach((svc, i) => {
     const li = document.createElement('li');
     if (i === paletteIndex) li.className = 'on';
+    // An option of the listbox the input controls. The keyboard stays in the input the whole time,
+    // so the highlighted row is announced through aria-activedescendant rather than by focus.
+    li.setAttribute('role', 'option');
+    li.id = `palette-opt-${svc.id}`;
+    li.setAttribute('aria-selected', i === paletteIndex ? 'true' : 'false');
+    if (i === paletteIndex) paletteInputEl.setAttribute('aria-activedescendant', li.id);
     brand(li, svc);
 
     const icon = document.createElement('span');
@@ -936,6 +1112,7 @@ function renderPalette() {
     // What Enter would do with the highlighted row, said on the row itself as a keycap.
     if (i === paletteIndex) {
       const key = document.createElement('kbd');
+      key.setAttribute('aria-hidden', 'true'); // a picture of the key, not part of the name
       key.className = 'go';
       key.textContent = state.gridMode ? (state.gridFull ? 'Full' : 'Add ↵') : '↵';
       li.appendChild(key);
@@ -970,6 +1147,8 @@ function openPalette() {
   paletteOpen = true;
   paletteIndex = 0;
   paletteInputEl.value = '';
+  paletteSaid = '';
+  paletteStatusEl.textContent = '';
   paletteEl.hidden = false;
   scrimEl.hidden = false;
   syncChromeRegion();
@@ -1033,12 +1212,16 @@ const HWDECODE_DEFAULT_SUB = hwDecodeSubEl.textContent;
 const SMOOTH_DEFAULT_SUB = smoothSubEl.textContent;
 let bootHwDecode = null;
 let bootSmoothPlayback = null;
+const restartExtraEl = document.getElementById('restart-extra');
+const restartBtn = document.getElementById('btn-restart');
 const trayEl = document.getElementById('chk-tray');
 const updateBtn = document.getElementById('btn-update');
 const updateTitleEl = document.getElementById('update-title');
 const updateSubEl = document.getElementById('update-sub');
 
-const ADBLOCK_SUB = 'Brave Experimental Adblock Rules';
+// What the engine is built from (adblock.js): the prebuilt EasyList and EasyPrivacy lists, which do
+// most of the work, with Brave's experimental list layered on top of them.
+const ADBLOCK_SUB = "EasyList and EasyPrivacy, plus Brave's experimental rules";
 
 function setAdblockSub(text, isError) {
   adblockSubEl.textContent = text;
@@ -1083,14 +1266,70 @@ function renderUpdate() {
   updateBtn.classList.toggle('has-update', Boolean(version));
   updateSubEl.textContent = version
     ? `v${version} is available. Installing restarts StreamHub.`
-    : 'Checking is manual — nothing is downloaded until you say so.';
+    : 'StreamHub looks for a new version in the background; nothing is downloaded until you say so.';
 }
 
 // ---- Removed sheet ----
+const sandboxNoteEl = document.getElementById('sandbox-note');
+const addSiteFormEl = document.getElementById('add-site');
+const addSiteNameEl = document.getElementById('add-site-name');
+const addSiteUrlEl = document.getElementById('add-site-url');
+const addSiteBtn = document.getElementById('add-site-btn');
+const addSiteStatusEl = document.getElementById('add-site-status');
+
+// Adding a site of the user's own. main.js does the reading and the refusing — it is the side that
+// knows what is already in the list — so this only hands the two fields over and says what came
+// back. On success main has already switched to the new service and broadcast the list with it in;
+// all that is left here is to clear the form and get the sheet out of the way of the page.
+function setAddSiteStatus(text, isError) {
+  addSiteStatusEl.textContent = text;
+  addSiteStatusEl.classList.toggle('error', Boolean(isError));
+}
+
+// Without the bridge (an older preload) the form would be a button that does nothing, so it is not
+// offered at all.
+if (typeof window.shell.addService !== 'function') {
+  addSiteFormEl.closest('.settings-section').hidden = true;
+}
+
+addSiteFormEl.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (addSiteBtn.disabled || typeof window.shell.addService !== 'function') return;
+  const url = addSiteUrlEl.value.trim();
+  if (!url) {
+    setAddSiteStatus('Type the address of the site first.', true);
+    addSiteUrlEl.focus();
+    return;
+  }
+  addSiteBtn.disabled = true;
+  setAddSiteStatus('Adding…', false);
+  let result = null;
+  try {
+    result = await window.shell.addService(addSiteNameEl.value.trim(), url);
+  } catch {
+    result = { ok: false, error: 'The site could not be added.' };
+  } finally {
+    addSiteBtn.disabled = false;
+  }
+  if (result && result.ok) {
+    addSiteFormEl.reset();
+    setAddSiteStatus('', false);
+    closeSheet();
+    return;
+  }
+  setAddSiteStatus((result && result.error) || 'The site could not be added.', true);
+  addSiteUrlEl.focus();
+});
 const removedListEl = document.getElementById('removed-list');
 const removedEmptyEl = document.getElementById('removed-empty');
 
 function renderRemoved(removed) {
+  // Rebuilt on every broadcast, open or not — so a keyboard on one of these rows would be dropped
+  // on <body> by any state change at all, and by every restore. Note where it was to put it back.
+  const had = document.activeElement;
+  const hadRow = had && removedListEl.contains(had) ? had.closest('.service') : null;
+  const hadId = hadRow ? hadRow.dataset.id : null;
+  const hadIndex = hadRow ? Array.from(removedListEl.children).indexOf(hadRow) : -1;
   removedListEl.replaceChildren();
   removedEmptyEl.hidden = removed.length > 0;
   // "Click one to add it back" over an empty list is an instruction with nothing to act on.
@@ -1125,6 +1364,19 @@ function renderRemoved(removed) {
       }
     });
     removedListEl.appendChild(li);
+  }
+
+  // The same row if it is still here; the one now standing where it stood if it was just restored,
+  // so restoring several in a row is Enter, Enter, Enter; and the sheet's close button once the
+  // list has emptied, which is still inside the sheet rather than out behind the scrim.
+  if (hadRow) {
+    const rows = Array.from(removedListEl.children);
+    const target =
+      rows.find((r) => r.dataset.id === hadId) ||
+      rows[Math.min(hadIndex, rows.length - 1)] ||
+      sheetEls.removed.querySelector('.sheet-close') ||
+      sheetEls.removed;
+    target.focus({ preventScroll: true });
   }
 }
 
@@ -1168,8 +1420,17 @@ function renderSheets() {
         ? 'Restart StreamHub for this to take effect'
         : SMOOTH_DEFAULT_SUB;
   }
+  // The way to do what those lines ask, offered only while one of them is asking it — and only if
+  // the main process has the means (restartApp in preload.js). The smooth switch only counts where
+  // its row is shown at all.
+  const pending =
+    (bootHwDecode !== null && hwDecodeEl.checked !== bootHwDecode) ||
+    (bootSmoothPlayback !== null && !smoothRowEl.hidden && smoothEl.checked !== bootSmoothPlayback);
+  restartExtraEl.hidden = !pending || typeof window.shell.restartApp !== 'function';
   renderUpdate();
   renderRemoved(state.removed || []);
+  // Running without the OS sandbox (see sandboxOff in main.js): a standing note, not a dialog.
+  sandboxNoteEl.hidden = state.sandboxOff !== true;
 }
 
 // The size picker, and a line saying what the app is actually being drawn at. "Auto" on its own
@@ -1232,6 +1493,12 @@ function applyState(next) {
   renderServices();
   renderSheets();
   removedCountEl.textContent = String(state.removed.length);
+  // Named outright: in the collapsed rail the button is only its icon. The count is in the name
+  // too, since the number beside the word is one of the things the rail drops.
+  removedBtn.setAttribute(
+    'aria-label',
+    state.removed.length ? `Removed services (${state.removed.length})` : 'Removed services',
+  );
   setCollapsed(state.sidebarCollapsed);
   document.body.classList.toggle('docked', state.glassSidebar === false);
   const fs = state.fullscreen === true;
@@ -1271,7 +1538,7 @@ async function init() {
     window.shell.switchService((last || state.services[0]).id);
   }
 
-  document.getElementById('btn-removed').addEventListener('click', () => {
+  removedBtn.addEventListener('click', () => {
     if (openSheetName === 'removed') closeSheet();
     else openSheet('removed');
   });
@@ -1369,6 +1636,14 @@ async function init() {
   // A launch flag, so nothing changes until the next start — say so on the row itself, where the
   // tick was just made, rather than leaving it looking like it did nothing.
   hwDecodeEl.addEventListener('change', () => window.shell.setHwDecode(hwDecodeEl.checked));
+  // Quits and starts again on the main process's side, past keep-running-in-tray: the user has
+  // asked for a restart, not for the window to go to the tray.
+  restartBtn.addEventListener('click', () => {
+    if (typeof window.shell.restartApp !== 'function') return;
+    restartBtn.disabled = true;
+    restartBtn.textContent = 'Restarting…';
+    window.shell.restartApp();
+  });
   smoothEl.addEventListener('change', () => window.shell.setSmoothPlayback(smoothEl.checked));
 
   // Downloading the new build takes a while (the AppImage is ~130MB), so report progress on the

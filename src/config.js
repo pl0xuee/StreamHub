@@ -215,9 +215,10 @@ function cleanList(list) {
   return out;
 }
 
-// Load the saved config, falling back to defaults, and fold in any newly shipped
-// built-in services the user has not already seen (so app updates that add sites show
-// them) without resurrecting ones the user deliberately removed.
+// Load the saved config, falling back to defaults, bring the built-in entries' names and
+// addresses up to date with the catalog, and fold in any newly shipped built-in services the
+// user has not already seen (so app updates that add sites show them) without resurrecting ones
+// the user deliberately removed.
 function load() {
   let raw;
   try {
@@ -250,6 +251,23 @@ function load() {
   // settings and window the user chose — they are independent of which services are listed.
   if (cfg.services.length === 0 && cfg.removed.length === 0) {
     return { ...defaults(), settings: cfg.settings, window: cfg.window };
+  }
+
+  // A built-in service's name, address and colour belong to the catalog, not to the file. Saved
+  // entries are copies frozen at the time they were saved, and there is nowhere in the app to edit
+  // one — so without this, a service that renames itself or moves (Max back to HBO Max, at a new
+  // address) would keep its old name and its redirect for good on every existing install. The
+  // removed list is refreshed too, so a service restored later comes back under its current name.
+  //
+  // Only those three fields, and never for a self-hosted entry: Jellyfin's address is the user's
+  // own server, which the catalog knows nothing about. Everything else on the entry is left alone.
+  const catalog = new Map(DEFAULT_SERVICES.map((d) => [d.id, d]));
+  for (const entry of [...cfg.services, ...cfg.removed]) {
+    const d = catalog.get(entry.id);
+    if (!d || d.selfHosted || entry.selfHosted) continue;
+    entry.name = d.name;
+    entry.url = d.url;
+    entry.color = d.color;
   }
 
   const known = new Set([...cfg.services, ...cfg.removed].map((s) => s.id));
