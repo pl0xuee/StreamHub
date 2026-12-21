@@ -183,3 +183,15 @@ if (identity) {
     })()`);
   }
 }
+
+// Which site this renderer was showing, written into any minidump it leaves (see crashlog.js). Top
+// frame only: a cross-origin iframe shares the process only when it shares the site, and one
+// frame's host overwriting another's would make the note lie. Last, and on its own, so that nothing
+// it does can stop the identity above from being applied.
+try {
+  if (process.isMainFrame && host) {
+    require('electron').crashReporter.addExtraParameter('page_host', host.slice(0, 120));
+  }
+} catch {
+  // An Electron without the crash reporter in sandboxed preloads: the minidump simply lacks it.
+}

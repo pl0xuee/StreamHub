@@ -308,6 +308,10 @@ const DENIED_PERMISSIONS = new Set([
 // A popup window a service opened — a sign-in flow, usually. It shares the service's session, so the
 // permission policy above already covers it; this adds the navigation rules a view gets in
 // ensureView, and hands its own popups the same treatment, however deep the chain goes.
+// Two renderer crashes in one view closer together than this, and the second is not reloaded on its
+// own — see the render-process-gone handler in ensureView.
+const CRASH_REPEAT_MS = 60 * 1000;
+
 function guardPopup(win) {
   if (!win || win.isDestroyed()) return;
   const wc = win.webContents;
@@ -847,20 +851,47 @@ class ViewManager {
       if (!isNavigable(details.url)) details.preventDefault();
     });
 
-    // A renderer that crashed (out of memory, a GPU process taking it down, a CDM fault) leaves a
-    // blank pane with no hint of why, and Chromium never sends the "paused" for media it was
-    // playing — so the display-sleep inhibitor would stay held under a dead page. Forget its
-    // players and load it again; a page that crashes again straight away is left for the user to
-    // reload by hand rather than spun round in a loop.
+    // A renderer that crashed (out of memory, a GPU process taking it down, a CDM fault, or a fault
+    // in one of the page's own workers) leaves a blank pane with no hint of why, and Chromium never
+    // sends the "paused" for media it was playing — so the display-sleep inhibitor would stay held
+    // under a dead page. Forget its players, then:
+    //   * the first crash in a while is reloaded straight away — a one-off fault should cost the
+    //     user a second, not a click;
+    //   * a crash soon after that one is not reloaded again (a page that crashes on load would
+    //     spin a process up for ever), but it is not left blank either: the pane shows a page
+    //     saying what happened, with a Reload button that goes back to where it was.
+    // Each crash is written to the crash log by crashlog.js; nothing here needs to.
     let crashedAt = 0;
     wc.on('render-process-gone', (_e, details) => {
       this.onMediaChange(view, null);
       if (!details || details.reason === 'clean-exit' || details.reason === 'killed') return;
       const now = Date.now();
-      if (now - crashedAt < 30000) return;
+      const again = now - crashedAt < CRASH_REPEAT_MS;
       crashedAt = now;
+      // Where it was: the page's own address, or failing that the service's — a crash during the
+      // very first load has no committed address of its own yet.
+      let lastUrl = '';
+      try {
+        lastUrl = wc.getURL();
+      } catch {
+        lastUrl = '';
+      }
+      if (!/^https?:/.test(lastUrl)) lastUrl = view.__failedUrl || view.__homeUrl || service.url || '';
       setTimeout(() => {
-        if (!wc.isDestroyed() && this.views.get(view.__viewKey) === view) this.reloadView(view);
+        if (wc.isDestroyed() || this.views.get(view.__viewKey) !== view) return;
+        if (!again || view.__setupPage || !/^https?:/.test(lastUrl)) {
+          this.reloadView(view);
+          return;
+        }
+        view.__failedUrl = lastUrl;
+        wc.loadFile(path.join(__dirname, 'ui', 'offline.html'), {
+          query: {
+            name: service.name,
+            color: service.color || '#5aa9c9',
+            url: lastUrl,
+            reason: 'crashed',
+          },
+        });
       }, 1000);
     });
 
@@ -1397,6 +1428,15 @@ class ViewManager {
 
   // Reload a view — or, if it is standing on the offline page, go back to the address that failed:
   // reloading that page would only show it again.
+  // Which service and pane a webContents belongs to, for the crash log (crashlog.js). Anything
+  // else (a sign-in popup, DevTools) is named by its kind.
+  describe(wc) {
+    for (const view of this.views.values()) {
+      if (view.webContents === wc) return { service: view.__serviceId, pane: view.__viewKey };
+    }
+    return wc && wc.getType ? wc.getType() : null;
+  }
+
   reloadView(view) {
     const wc = view && view.webContents;
     if (!wc || wc.isDestroyed()) return;

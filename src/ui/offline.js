@@ -22,9 +22,21 @@ iconEl.textContent = serviceName.replace(/[^A-Za-z0-9]/g, '').slice(0, 1).toUppe
 if (serviceColor) iconEl.style.background = serviceColor;
 document.getElementById('mark-name').textContent = serviceName;
 
+// The same page stands in for a page whose renderer crashed twice in a row (views.js,
+// render-process-gone): there it is not the connection that failed, so it says so, and it waits for
+// the user rather than trying again by itself — going back on its own is what crashed it the
+// second time.
+const crashed = params.get('reason') === 'crashed';
+
 // Offline is by far the common case, and it gets the calm wording. Online but still not loaded
 // means the site or server itself did not answer — a Jellyfin server that is switched off, say.
-if (navigator.onLine) {
+if (crashed) {
+  document.getElementById('title').textContent = `${serviceName} stopped working`;
+  document.getElementById('lede').textContent =
+    'The page crashed twice in a row, so it was not reloaded again on its own. ' +
+    'Reload to go back to where you were.';
+  document.getElementById('retry').textContent = 'Reload';
+} else if (navigator.onLine) {
   document.getElementById('title').textContent = `Can't reach ${serviceName} right now`;
   document.getElementById('lede').textContent =
     'The site did not answer. It may be down for a moment, or the address may have changed.';
@@ -77,7 +89,7 @@ function retryNow() {
 const retryEl = document.getElementById('retry');
 retryEl.disabled = !target;
 retryEl.addEventListener('click', retryNow);
-window.addEventListener('online', retry);
+if (!crashed) window.addEventListener('online', retry);
 
 // Online but not loaded is the case 'online' never fires for: the machine was connected all
 // along, and it is the site or the server that has to come back. Nothing here can ask whether it
@@ -89,7 +101,7 @@ let retryTimer = null;
 function scheduleRetry() {
   clearTimeout(retryTimer);
   retryTimer = null;
-  if (!target || !navigator.onLine || document.visibilityState !== 'visible') return;
+  if (crashed || !target || !navigator.onLine || document.visibilityState !== 'visible') return;
   const n = attempts();
   const delay = RETRY_DELAYS_S[Math.min(n, RETRY_DELAYS_S.length - 1)];
   retryTimer = setTimeout(() => {

@@ -33,6 +33,7 @@ const { jellyfinShellJs } = require('./jellyfin-shell');
 const { JellyfinApi } = require('./jellyfin-api');
 const displayScale = require('./display-scale');
 const icons = require('./icons');
+const crashlog = require('./crashlog');
 
 // StreamHub runs natively on Wayland wherever there is a Wayland session — Electron's own choice
 // when no --ozone-platform is given — and on X11 everywhere else.
@@ -93,6 +94,12 @@ if (!gotInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => showWindow());
+  // Crashpad and the crash log, before any child process exists to crash. See crashlog.js.
+  crashlog.startCrashReporter();
+  crashlog.watchCrashes((wc) => {
+    if (chromeView && chromeView.webContents === wc) return 'sidebar';
+    return viewManager ? viewManager.describe(wc) : null;
+  });
 }
 
 // The user's list and settings, from their userData dir. Read this early — before the app is
@@ -923,13 +930,16 @@ function createWindow() {
   chromeView.webContents.on('will-navigate', (e) => e.preventDefault());
   chromeView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // A chrome whose renderer has died is a window with no sidebar and nothing to click to get one
-  // back. Load it again — but not in a loop: a crash that comes straight back is left alone rather
-  // than spinning a process up every few hundred milliseconds.
+  // back, so it is always loaded again — never left blank, as it used to be after a second crash.
+  // Not in a tight loop, though: each crash soon after the last waits twice as long before the
+  // reload (half a second, then 1, 2, 4… up to a minute), and a quiet minute starts it over.
   let chromeCrashedAt = 0;
+  let chromeCrashDelay = 0;
   chromeView.webContents.on('render-process-gone', (_e, details) => {
     if (!details || details.reason === 'clean-exit') return;
     const now = Date.now();
-    if (now - chromeCrashedAt < 10000) return;
+    chromeCrashDelay =
+      now - chromeCrashedAt < 60000 ? Math.min(Math.max(chromeCrashDelay * 2, 1000), 60000) : 500;
     chromeCrashedAt = now;
     setTimeout(() => {
       if (chromeView && !chromeView.webContents.isDestroyed()) {
@@ -941,7 +951,7 @@ function createWindow() {
         layout();
         chromeView.webContents.loadFile(path.join(__dirname, 'ui', 'index.html'));
       }
-    }, 500);
+    }, chromeCrashDelay);
   });
   baseWindow.contentView.addChildView(chromeView);
   // Transparent so the picture shows through the chrome. The page sets its own background to

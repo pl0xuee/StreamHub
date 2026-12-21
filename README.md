@@ -279,6 +279,14 @@ Honest caveats:
 - Blocking ads on an ad-supported tier may breach that service's terms. Your call — it ships
   off.
 
+## If it crashes
+
+A page that crashes is reloaded once on its own. If it crashes again within a minute, the pane
+shows a Reload button rather than loading it in a loop. Each crash is written to
+`~/.config/StreamHub/logs/crashes.log`, and a minidump to `~/.config/StreamHub/Crashpad/`. Both stay
+on your machine; nothing is uploaded. [docs/crash-debugging.md](docs/crash-debugging.md) explains
+how to read them and what to send in a bug report.
+
 ## Privacy
 
 No account, no server, no telemetry. Logins are ordinary browser cookies under
