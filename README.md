@@ -37,12 +37,10 @@ No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.App
 
 ## Features
 
-- **Glass chrome** — the sidebar is a slab of tinted glass resting *over* the page rather than
-  sitting beside it: held clear of the window on all four sides, rounded, lifted by a shadow, and
-  see-through enough that a bright frame is plainly visible behind it. It rests off the left edge
-  until you reach for that edge, and nothing behind it moves or resizes when it comes and goes.
-  The settings, the removed list and the quick switch float the same way. Both halves are
-  switchable in Settings: pin it open, or dock it beside the page opaque, the way it used to sit.
+- **Out-of-the-way sidebar**: a plain, opaque sidebar that slides *over* the page rather than
+  sitting beside it. It rests off the left edge until you reach for that edge, and nothing behind
+  it moves or resizes when it comes and goes. Both halves can be switched in Settings: pin it
+  open, or dock it beside the page.
 - Sidebar with one-click switching; drag to reorder, delete to a "Removed" list, click to
   restore. Collapses to an icon rail. Each service is shown with its own logo, learned from its
   site the first time you open it.
@@ -157,7 +155,7 @@ cannot take) and reads well ahead of the picture, so a busy server or a Wi-Fi hi
 rather than seen. Settings → Playback → "Decode video on the graphics card" turns the GPU half off
 for mpv as well as for the browser.
 
-The controls are drawn by mpv rather than by StreamHub's glass chrome, and mpv's usual keys work
+The controls are drawn by mpv rather than by StreamHub's chrome, and mpv's usual keys work
 — space to pause, arrows to seek, `f` for fullscreen. On top of those, `a` opens the audio track
 menu and `c` the subtitle menu (arrows, `Home`/`End` and `Enter` inside a menu), `Shift+N` goes to the
 next episode, and `k` picks "Watch credits" on the up-next card. A track picked there shows up in
@@ -188,7 +186,7 @@ Honest caveats:
 - **In a grid, one film at a time.** mpv plays inside Jellyfin's tile; there is one mpv, so a
   second Jellyfin pane cannot play a second film alongside it. mpv's own fullscreen (`f`, or its
   button) takes the whole screen; F11 fullscreens the grid with the film staying in its tile.
-- **The glass chrome cannot float over the video.** An Electron window cannot be composited
+- **The sidebar cannot float over an mpv film.** An Electron window cannot be composited
   above the window mpv renders into — this was tried, and it does not work. That is why the
   controls are mpv's rather than the app's, and why the film moves aside for the sidebar rather
   than sitting under it.

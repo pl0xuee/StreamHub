@@ -94,12 +94,8 @@ function paintMark(el, svc) {
 }
 
 // The service's own colour, handed to the stylesheet as --brand on whatever represents it — a row,
-// a tile, a quick-switch entry, the menu opened on it. The chrome stays steel at rest; it is only
-// where a service is lit (active, aimed at, chosen) that its light is the service's own, so the
-// colour has to travel with the element rather than live in a rule per service. Anything without
-// one falls back to steel in the stylesheet — and so does a colour that is not a real CSS hex. A
-// five-digit one would make every color-mix() it feeds invalid, which shows as nothing at all rather
-// than as steel.
+// a tile, a quick-switch entry, the menu opened on it. Anything without one falls back to a neutral
+// grey in the stylesheet, and so does a colour that is not a real CSS hex.
 function brand(el, svc, prop = '--brand') {
   if (svc && typeof svc.color === 'string' && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(svc.color)) {
     el.style.setProperty(prop, svc.color);
@@ -1621,8 +1617,8 @@ function applyState(next) {
   renderGridToggle();
   renderGridPreview();
   if (state.version) document.getElementById('app-version').textContent = `v${state.version}`;
-  // The on-air light is the colour of what is on: the seam glows Netflix red while Netflix plays.
-  // In grid mode there is no one service in front, so it stays steel.
+  // The colour of what is on, as --onair on the body. In grid mode there is no one service in
+  // front, so it falls back to the stylesheet's neutral.
   brand(
     document.body,
     state.gridMode ? null : (state.services || []).find((s) => s.id === state.activeServiceId),

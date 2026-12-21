@@ -1,42 +1,32 @@
-/* The setup page — what a self-hosted service shows in its own view until it has been told where
- * its server is. It is a whole window rather than a sheet, so unlike the chrome it is opaque:
- * there is no picture behind it to show through yet.
- *
- * Same material as styles.css and the same one lit accent, restated here rather than shared
- * because this is a separate document loaded into a service view, not part of the sidebar. Only
- * the handful of tokens this page actually uses are repeated; if the palette in styles.css moves,
- * these move with it.
+/* The setup and offline pages: what a service view shows in place of the site while it waits for
+ * a server address, or after it failed to load or crashed. A separate document from the chrome, so
+ * the few tokens it uses are restated here; keep them in step with styles.css.
  */
 
 :root {
-  --ink: #0d1015;
-  --gun: #161a21;
-  --gun-raised: #1d222b;
-  --card: rgba(255, 255, 255, 0.045);
-  --text: #eef1f6;
-  --dim: #c2cbd8;
-  --dim-2: #a6b1c1;
-  --steel: #9db2c8;
-  --steel-hot: #d6e2ef;
-  --steel-wash: rgba(157, 178, 200, 0.16);
-  --steel-edge: rgba(157, 178, 200, 0.34);
-  --edge: rgba(255, 255, 255, 0.075);
-  --exit: #c94a52;
-  /* The same red lifted for text: #c94a52 is a fill colour, and as 13px lettering on the card it
-     falls short of a comfortable reading contrast — exactly where an error has to be read. */
-  --exit-text: #e8828a;
-  --good: #7fcaa2;
-  --lift: 0 18px 44px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);
-  --ease: 0.16s cubic-bezier(0.4, 0, 0.2, 1);
-  --radius-lg: 16px;
-  --radius: 11px;
-  --radius-sm: 8px;
+  --ink: #0e0f11;
+  --panel: #141518;
+  --raised: #1a1b1f;
+  --field: #0f1013;
+  --text: #e8e9ec;
+  --dim: #a3a5ad;
+  --dim-2: #7f818b;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.11);
+  --accent: #5e6ad2;
+  --accent-hover: #6c78e0;
+  --accent-text: #a6adf4;
+  --accent-wash: rgba(94, 106, 210, 0.16);
+  --danger-text: #f0868a;
+  --good: #6fcf97;
+  --ease: 0.12s ease;
+  --radius: 7px;
+  --radius-sm: 5px;
 
-  --font-display: "Fira Sans Condensed", "Archivo Narrow", "Roboto Condensed",
-    "Liberation Sans Narrow", "Segoe UI", system-ui, sans-serif;
   --font-body: Inter, "Adwaita Sans", "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Adwaita Mono", "JetBrains Mono", Hack, "DejaVu Sans Mono", "Liberation Mono",
+  --font-mono: "JetBrains Mono", "Adwaita Mono", Hack, "DejaVu Sans Mono", "Liberation Mono",
     Consolas, monospace;
+  color-scheme: dark;
 }
 
 * {
@@ -50,9 +40,7 @@ body {
 }
 
 body {
-  /* The one light source, up and to the left, exactly as the chrome's sheen implies it. Opaque
-     here: this page has its own whole window, with no picture behind it to show through. */
-  background: radial-gradient(120% 90% at 18% -10%, #171c25 0%, var(--ink) 62%);
+  background: var(--ink);
   color: var(--text);
   font-family: var(--font-body);
   font-size: 14px;
@@ -61,50 +49,48 @@ body {
   place-items: center;
   padding: 6vh 24px;
   overflow: auto;
+  -webkit-font-smoothing: antialiased;
 }
 
 .card {
   width: 100%;
-  max-width: 460px;
+  max-width: 440px;
 }
 
-/* The service's own mark, the way the sidebar draws it: a coloured initial and the name. It is
-   the only colour on the page, and it is what says which service this page is standing in for. */
+/* The service's own mark and name: the only colour on the page, and what says which service this
+   page is standing in for. */
 .mark {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 26px;
+  margin-bottom: 24px;
 }
 
 .icon {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-sm);
   display: grid;
   place-items: center;
-  font-family: var(--font-display);
   font-weight: 600;
-  font-size: 15px;
+  font-size: 12px;
   color: #fff;
-  background: var(--steel);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  background: #5d6069;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
 }
 
 .mark-name {
-  font-family: var(--font-display);
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
   font-size: 13px;
+  font-weight: 500;
   color: var(--dim);
 }
 
 h1 {
-  font-family: var(--font-display);
-  font-size: 26px;
+  font-size: 22px;
   font-weight: 600;
-  line-height: 1.2;
-  margin: 0 0 10px;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  margin: 0 0 8px;
 }
 
 .lede {
@@ -115,10 +101,9 @@ h1 {
 .field-label {
   display: block;
   font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: var(--dim-2);
-  margin-bottom: 7px;
+  font-weight: 500;
+  color: var(--dim);
+  margin-bottom: 6px;
 }
 
 .row {
@@ -129,46 +114,52 @@ h1 {
 input {
   flex: 1 1 auto;
   min-width: 0;
+  height: 36px;
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text);
-  background: var(--gun);
-  border: 1px solid var(--edge);
+  background: var(--field);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 11px 13px;
+  padding: 0 12px;
   outline: none;
-  transition: border-color var(--ease), background var(--ease);
+  transition: border-color var(--ease), box-shadow var(--ease);
 }
 
 input::placeholder {
-  color: var(--dim-2);
-  opacity: 0.7;
+  color: #5f616a;
 }
 
 input:hover {
-  border-color: var(--steel-edge);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 input:focus {
-  border-color: var(--steel);
-  background: var(--gun-raised);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
 }
 
 button {
   font-family: var(--font-body);
   font-size: 13px;
+  font-weight: 500;
+  height: 36px;
   border-radius: var(--radius);
-  padding: 11px 17px;
-  transition: color var(--ease), border-color var(--ease), background var(--ease);
-  border: 1px solid var(--edge);
-  background: var(--gun-raised);
+  padding: 0 16px;
+  transition: background var(--ease), border-color var(--ease), color var(--ease);
+  border: 1px solid var(--border-strong);
+  background: var(--raised);
   color: var(--text);
   cursor: pointer;
 }
 
 button:hover:not(:disabled) {
-  border-color: var(--steel-edge);
-  color: var(--steel-hot);
+  background: #222328;
+}
+
+button:focus-visible {
+  outline: 2px solid rgba(94, 106, 210, 0.55);
+  outline-offset: 1px;
 }
 
 button:disabled {
@@ -177,30 +168,39 @@ button:disabled {
 }
 
 .primary {
-  background: var(--steel-wash);
-  border-color: var(--steel-edge);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
   white-space: nowrap;
 }
 
-/* Offered only after a check has failed: the server may simply not answer that endpoint (behind
-   an auth proxy, say), and being told "no" should not be the end of it. */
-.ghost {
-  margin-top: 12px;
-  background: transparent;
-  color: var(--dim);
-  padding: 7px 12px;
+.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
-/* "Use it anyway" and "Keep the old one" side by side when both are offered, wrapping under each
-   other when a long address will not fit beside the other. */
+/* Offered only after a check has failed: the server may simply not answer that endpoint. */
+.ghost {
+  margin-top: 12px;
+  height: 30px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--dim);
+  padding: 0 10px;
+}
+
+.ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text);
+}
+
 .ghost-row {
   display: flex;
   flex-wrap: wrap;
   gap: 0 8px;
 }
 
-/* Holds its line whether or not it is saying anything, so the notes below do not jump when a
-   check starts or finishes. */
+/* Holds its line whether or not it is saying anything, so the notes below do not jump. */
 .status {
   min-height: 1.55em;
   margin: 12px 0 0;
@@ -209,7 +209,7 @@ button:disabled {
 }
 
 .status[data-kind='busy'] {
-  color: var(--steel);
+  color: var(--accent-text);
 }
 
 .status[data-kind='good'] {
@@ -217,27 +217,28 @@ button:disabled {
 }
 
 .status[data-kind='bad'] {
-  color: var(--exit-text);
+  color: var(--danger-text);
 }
 
 .notes {
   margin: 28px 0 0;
   padding: 18px 0 0;
-  border-top: 1px solid var(--edge);
+  border-top: 1px solid var(--border);
   list-style: none;
   color: var(--dim-2);
   font-size: 13px;
 }
 
 .notes li + li {
-  margin-top: 9px;
+  margin-top: 8px;
 }
 
 code {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--dim);
-  background: var(--gun);
+  background: var(--raised);
+  border: 1px solid var(--border);
   border-radius: 4px;
-  padding: 1px 5px;
+  padding: 0 4px;
 }

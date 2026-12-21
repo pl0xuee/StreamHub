@@ -455,7 +455,7 @@ const SCROLLING_ATTR = 'data-sb-awake';
 
 // The sites draw Chromium's default scrollbar: a wide pale stripe (arrows and all) down the edge
 // of every pane, and the one piece of furniture in the window that never matched the app. This is
-// the chrome's own treatment from styles.css — same steel, same 6px, and asleep until used: the
+// the chrome's own treatment from styles.css — same neutral grey, same 6px, and asleep until used: the
 // thumb is transparent at rest, wakes while its element is actually scrolling or under the
 // pointer, and goes back to nothing a moment later, so a pane at rest is all picture.
 //
@@ -468,7 +468,7 @@ const SCROLLING_ATTR = 'data-sb-awake';
 // Still cosmetic and nothing else: no layout a site depends on changes (the gutter width is the
 // one visible metric, and it only shrinks), and it stays out of the enhancement controller because
 // it applies to every service rather than to one site's structure. These sites are all dark-
-// themed, which is what steel-on-transparent is picked against.
+// themed, which is what a pale grey on transparent is picked against.
 // Everything is !important because this is a blanket, not a suggestion: sites theme their own
 // scrollbars with element-attached rules (body::-webkit-scrollbar and stronger) that would
 // otherwise outrank these universal selectors, and the whole point is that every pane agrees.
@@ -489,15 +489,15 @@ const SCROLLBAR_RULES = [
     border-radius: 4px !important;
   }`,
   `[${SCROLLING_ATTR}]::-webkit-scrollbar-thumb {
-    background: rgba(143, 163, 184, 0.3) !important;
+    background: rgba(255, 255, 255, 0.18) !important;
     background-clip: padding-box !important;
   }`,
   `::-webkit-scrollbar-thumb:hover {
-    background: rgba(143, 163, 184, 0.55) !important;
+    background: rgba(255, 255, 255, 0.3) !important;
     background-clip: padding-box !important;
   }`,
   `::-webkit-scrollbar-thumb:active {
-    background: #8fa3b8 !important;
+    background: rgba(255, 255, 255, 0.4) !important;
     background-clip: padding-box !important;
   }`,
 ];

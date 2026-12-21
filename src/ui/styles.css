@@ -1,136 +1,73 @@
-/* StreamHub — "cinema glass".
+/* StreamHub chrome.
  *
- * The chrome is a pane of tinted glass laid over the picture: one cold material, lit with one cold
- * accent. Everything at rest is gunmetal; anything *lit* — a hovered control, keyboard focus, a
- * switch that is on — is steel. The exceptions are deliberate. A *service* that is lit — the one
- * showing, the one aimed at, the one the quick switch would pick — is lit in its own colour rather
- * than steel, like a marquee: the colour arrives as --brand on the element (renderer.js `brand`),
- * so the chrome never names a service in here. The on-air light takes the colour of what is on
- * (--onair, on the body). And the exit-sign red is only ever used for leaving or removing.
+ * Flat, opaque, quiet. Neutral greys in three steps (window, panel, raised), hairline borders, and
+ * a single accent for "on" and "focused". A service's own colour (--brand, set per element by
+ * renderer.js `brand`) appears only on its mark, never as a wash over the chrome. Red is kept for
+ * removing, signing out and errors.
  *
- * The glass is tinted, not frosted. backdrop-filter samples the current rendering context and the
- * video is a different WebContents entirely, so there is nothing there for Chromium to blur — the
- * picture shows through sharply, dimmed and cooled by the tint. Everything below follows from that
- * one fact: with no blur to hide behind, transparency has to be paid for in *darkness*.
- *
- * The panel floats. It is inset from the window on all four sides with a soft shadow under it, so
- * it reads as a slab of glass resting over the film rather than a wall built against its edge —
- * and a floating thing is allowed to be see-through in a way a wall is not. That is what buys the
- * transparency: the tint went darker (#12151c, near the window's own ink) as it went thinner, so a
- * quarter of the picture now comes through while the type behind it holds its contrast.
- *
- * The one thing here that is allowed to be memorable is the seam: the lit edge where the chrome
- * stops and the picture starts. It carries the light, and while something is playing it breathes.
- * That edge is the only boundary this app really has, it is the last thing left on screen once the
- * sidebar stows, and making it the on-air signal means the app needs no indicator lamp at all.
- *
- * Otherwise: one whisper of a top sheen on each floating surface, because that is what makes glass
- * read as glass rather than as a hole cut in the picture, and nothing else. No bevels, no colour
- * beyond the marks, no second accent.
+ * Layout constraints that are not about looks:
+ * - The chrome view is exactly as wide as CHROME_REGIONS in main.js says, so the sidebar must fit
+ *   inside --sidebar-width / --rail-width, and the edge strip inside --peek-width.
+ * - Elements that renderer.js hides with [hidden] but that have an author `display` need a
+ *   matching `[hidden] { display: none }` rule, or the author rule wins.
+ * - Animations here are finite. This view sits over the video, and an endless animation is a new
+ *   frame composited over the picture at the monitor's refresh rate for as long as it runs.
  */
 
 :root {
-  /* The window itself, seen only through the grid's gutters and around the floating chrome. */
-  --ink: #0d1015;
+  /* Surfaces */
+  --ink: #0e0f11;
+  --panel: #141518;
+  --raised: #1a1b1f;
+  --field: #0f1013;
+  --hover: rgba(255, 255, 255, 0.045);
+  --selected: rgba(255, 255, 255, 0.075);
+  --card: rgba(255, 255, 255, 0.025);
 
-  /* The glass. Alpha and tint are set together, against the worst case — a full-white frame behind
-     the panel. At 0.9 of #1e232b the panel was nearly solid; going thinner alone would have taken
-     the service names under AA, so the tint went darker by the same move. 0.78 of #12151c resolves
-     to #43464e over white, which keeps the names at 7.4:1 and their labels at 5:1, and lets a full
-     quarter of the picture through — enough that a bright frame is plainly visible behind it.
-     `raised` is for what sits *on* the glass (menus, sheets, the quick switch): denser, because
-     something in front of the panel has to read as being in front of it. */
-  --gun: rgba(18, 21, 28, 0.78);
-  --gun-raised: rgba(24, 28, 37, 0.9);
-  --gun-hover: rgba(86, 98, 116, 0.28);
+  /* Lines */
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.11);
 
-  /* A card *inside* a surface — a settings row, a removed service. Light laid on the glass rather
-     than another sheet of it: stacking two tinted panes turns them opaque, which is the one thing
-     the material must not do. */
-  --card: rgba(255, 255, 255, 0.045);
-  --card-hover: rgba(255, 255, 255, 0.08);
+  /* Text */
+  --text: #e8e9ec;
+  --dim: #a3a5ad;
+  --dim-2: #7f818b;
 
-  /* A hairline of light along an edge is the whole trick: it is what reads as a sheet of glass
-     over the picture rather than a hole cut in it. `sheen` is the same idea spread over the top of
-     a surface instead of drawn along its edge — the one gradient in the app. */
-  --edge: rgba(255, 255, 255, 0.075);
-  --edge-strong: rgba(255, 255, 255, 0.13);
-  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0) 96px);
+  /* The one accent */
+  --accent: #5e6ad2;
+  --accent-hover: #6c78e0;
+  --accent-text: #a6adf4;
+  --accent-wash: rgba(94, 106, 210, 0.16);
+  --accent-ring: rgba(94, 106, 210, 0.55);
 
-  /* Text, set against a white frame behind the glass — the case that decides it. There the glass
-     resolves to #43464e, and these give 7.4:1, 5.0:1 and 4.0:1. The first two clear AA outright;
-     --dim-2 carries only counts, versions and captions, and it is a tenth lighter than it was to
-     spend as little of that as possible. It is the rent the transparency charges, and the reason
-     nothing that has to be *read* is set in it. */
-  --text: #eef1f6;
-  --dim: #c2cbd8;
-  --dim-2: #a6b1c1;
+  /* Destructive */
+  --danger: #d6454b;
+  --danger-text: #f0868a;
 
-  /* The one lit thing. */
-  --steel: #9db2c8;
-  --steel-hot: #d6e2ef;
-  --steel-wash: rgba(157, 178, 200, 0.16);
-  --steel-edge: rgba(157, 178, 200, 0.34);
-  --steel-glow: rgba(157, 178, 200, 0.5);
+  /* Fallbacks for elements with no service colour. */
+  --brand: #5d6069;
+  --onair: #5d6069;
 
-  /* A service's own colour, where one is lit. Set inline per element by renderer.js; these are the
-     fallbacks for anything that has none, which is steel — so an unlit or unknown service simply
-     reads as the rest of the chrome. */
-  --brand: #9db2c8;
-  --onair: #9db2c8;
-
-  /* Exit sign. Removing, signing out, closing a pane — nothing else. */
-  --exit: #c94a52;
-  /* The same sign as lettering. #c94a52 is a fill: behind white text it is fine, but as small red
-     text on the panel it falls short of a comfortable reading contrast, and the panel is
-     translucent over the picture, which only makes it worse. Errors are exactly what has to be
-     read, so where the red is the text rather than the ground, it is this lighter one. */
-  --exit-text: #e8828a;
-
-  /* A hairline that fades out at both ends, for the rules that divide the panel. A full-width line
-     reads as the panel being cut in two; one that fades reads as light catching a ridge. */
-  --rule: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12) 18%, rgba(255, 255, 255, 0.12) 82%, transparent);
-
-  /* Depth. The panel floats, so it casts: one wide soft shadow for the ambient contact and one
-     tight dark one to keep its edge legible against a pale frame. */
-  --lift: 0 18px 44px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);
-  --lift-high: 0 28px 70px rgba(0, 0, 0, 0.62), 0 2px 10px rgba(0, 0, 0, 0.4);
-
-  /* How far the floating chrome is held off the window's edges. It comes out of the sidebar's own
-     width rather than being added to it — the chrome view is only ever as wide as CHROME_REGIONS
-     says (main.js), and anything drawn past that is simply cut off. */
-  --float: 9px;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
 
   --sidebar-width: 220px;
   --rail-width: 56px;
-  /* The reach target, not the seam. It has to be comfortable to hit without looking — 8px was a
-     needle — while the lit part of it stays a hairline, so the strip fades out well before its own
-     edge. Must match CHROME_REGIONS.peek in main.js, which is the matching slice of window this
-     takes away from the page. */
+  /* Must match CHROME_REGIONS.peek in main.js. */
   --peek-width: 24px;
-  /* Roomier than they were. A floating panel wants a radius you can see from across the room; the
-     rows and controls inside it follow, or the corners disagree with one another. */
-  --radius-lg: 16px;
-  --radius: 11px;
-  --radius-sm: 8px;
-  /* Everything that moves uses one of these two. The first is for things that change appearance
-     under the pointer, the second for things that actually travel. */
-  --ease: 0.16s cubic-bezier(0.4, 0, 0.2, 1);
-  --ease-move: 0.26s cubic-bezier(0.32, 0.72, 0, 1);
 
-  /* A condensed grotesk for the wordmark and section rules — marquee lettering is condensed,
-     spaced and set in caps, which is exactly what those two roles want. The body face carries
-     everything that is read rather than glanced at, and the mono face every numeral, so counts
-     and versions hold their column instead of jittering. */
-  --font-display: "Fira Sans Condensed", "Archivo Narrow", "Roboto Condensed",
-    "Liberation Sans Narrow", "Segoe UI", system-ui, sans-serif;
+  --radius-lg: 10px;
+  --radius: 7px;
+  --radius-sm: 5px;
+  --ease: 0.12s ease;
+  --ease-move: 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+
   --font-body: Inter, "Adwaita Sans", "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Adwaita Mono", "JetBrains Mono", Hack, "DejaVu Sans Mono", "Liberation Mono",
+  --font-mono: "JetBrains Mono", "Adwaita Mono", Hack, "DejaVu Sans Mono", "Liberation Mono",
     Consolas, monospace;
 
   font-family: var(--font-body);
-  /* The one native control left in the chrome is the size picker's <select>, whose drop-down is
-     drawn by Chromium in the scheme declared here. Dark, so it matches the sheet it opens from. */
+  font-size: 13px;
+  /* Chromium draws the <select> drop-down in this scheme. */
   color-scheme: dark;
 }
 
@@ -140,10 +77,14 @@
   padding: 0;
 }
 
+button,
+input,
+select {
+  font: inherit;
+}
+
 /* ---- Icons ---- */
-/* Line icons from the sprite in index.html, sized by the font size of wherever they sit and drawn
-   in whatever colour the text there is — so a button's hover colour lights its icon for free. One
-   stroke weight and round caps throughout: they are all in the same hand. */
+/* Line icons from the sprite in index.html, sized by font-size and drawn in currentColor. */
 .ico {
   display: block;
   width: 1em;
@@ -159,30 +100,21 @@
 html,
 body {
   height: 100%;
-  /* Transparent, so the picture behind the chrome view shows through. The view's own background is
-     cleared in main.js; both halves are needed, or Chromium paints its base colour first. */
+  /* Transparent so the page behind the chrome view shows outside the sidebar. main.js clears the
+     view's own background too. */
   background: transparent;
   color: var(--text);
   user-select: none;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
-/* Beside an mpv film, the chrome's slice of the window is not over the picture — mpv cannot be
-   drawn over, so it stepped aside instead — but over the Jellyfin page left behind it. Black there,
-   so the edge reads as the letterbox of the film rather than a sliver of the library. Not while a
-   sheet is up: the film is taken off screen for those, and the sheet belongs over the page. */
+/* Beside an mpv film the chrome is over the Jellyfin page, not the film; black reads as letterbox. */
 body.mpv:not(.overlay) {
   background: #000;
 }
 
-/* Scrollbars. Steel, like everything else here that is drawn rather than lit — and asleep until
-   used: at rest the thumb is transparent, so an idle scrollbar is simply not there and the pane
-   reads as one surface. It wakes while its element is actually scrolling (renderer.js stamps
-   data-streamhub-scrolling on the scrolled element and lifts it a moment after the motion stops)
-   and under the pointer, so the strip can still be found by reaching for the edge. The 6px gutter
-   stays reserved the whole time — waking must never reflow the text beside it.
-   The transparent border is what insets the thumb; background-clip keeps the paint inside it, so
-   the gutter stays clear and the track needs no colour of its own. */
+/* Scrollbars: invisible at rest, shown while scrolling (renderer.js sets data-streamhub-scrolling)
+   and under the pointer. The gutter stays reserved so nothing reflows. */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -201,28 +133,23 @@ body.mpv:not(.overlay) {
   border-radius: 4px;
 }
 [data-streamhub-scrolling]::-webkit-scrollbar-thumb {
-  background: var(--steel-edge);
+  background: rgba(255, 255, 255, 0.14);
   background-clip: padding-box;
 }
-/* Ordered after the scrolling rule so the pointer wins while both apply. */
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(143, 163, 184, 0.5);
+  background: rgba(255, 255, 255, 0.22);
   background-clip: padding-box;
 }
-/* Lit while it is being dragged — the same "active is steel" rule the rest of the app follows. */
 ::-webkit-scrollbar-thumb:active {
-  background: var(--steel);
+  background: rgba(255, 255, 255, 0.3);
   background-clip: padding-box;
 }
 
-/* Keyboard focus is "lit", like every other active thing here. */
 :focus-visible {
-  outline: 1px solid var(--steel);
-  outline-offset: 2px;
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
 }
 
-/* Said to a screen reader, not drawn: the update note on the gear and the quick switch's match
-   count, which the screen already shows in its own way (a dot, the list itself). */
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -236,222 +163,55 @@ body.mpv:not(.overlay) {
 }
 
 /* ---- Sidebar ---- */
-/* A slab of glass resting over the picture: held off all four window edges, rounded, and lifted by
-   a shadow. The inset comes out of the sidebar's own width — the chrome view is only ever as wide
-   as CHROME_REGIONS allows (main.js), so anything drawn past that edge is cut off, not overlapped.
-   Held off the *bottom* as well as the top, which is what stops it reading as a column welded to
-   the window and is most of why it can be this transparent. */
+/* Flush against the left edge, full height. In the default mode it lies over the page (the page
+   keeps its size); docked, main.js insets the page by the same width instead. */
 #sidebar {
   position: fixed;
-  top: var(--float);
-  left: var(--float);
-  width: calc(var(--sidebar-width) - var(--float));
-  height: calc(100% - var(--float) * 2);
-  /* One whisper of a top sheen over the tint: the light has to come from somewhere for this to
-     read as a pane of glass rather than a grey rectangle. */
-  background: var(--sheen), var(--gun);
-  border-radius: var(--radius-lg);
-  /* The seam is the panel's whole lit edge now rather than one hairline down its right-hand side —
-     it is a floating object, so the light catches all of it. It is still where the on-air signal
-     lives (see "the seam" below), and the shadow under it is what keeps that edge legible against
-     a pale frame, where a light-on-light hairline would vanish. */
-  border: 1px solid var(--edge);
-  box-shadow: var(--lift);
-  display: flex;
-  flex-direction: column;
-  padding: 15px 11px 13px;
-  gap: 13px;
-  transition: transform var(--ease-move), box-shadow var(--ease-move);
-}
-
-/* Docked mode (Glass sidebar off): flush against the left window edge, opaque, square corners so
-   it sits solidly beside the inset page instead of floating with margins over bare ink. */
-body.docked:not(.overlay) {
-  background: var(--ink);
-}
-body.docked #sidebar {
   top: 0;
   left: 0;
   width: var(--sidebar-width);
   height: 100%;
-  border-radius: 0;
-  border: none;
-  border-right: 1px solid var(--edge);
-  background: var(--sheen), #12151c;
-  box-shadow: none;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 10px 8px 10px;
+  gap: 8px;
+  transition: transform var(--ease-move);
 }
-body.docked #sidebar::after {
-  inset: 0 -1px 0 auto;
-  width: 1px;
-  border: none;
-  background: color-mix(in srgb, var(--onair) 65%, #fff 10%);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--onair) 60%, transparent);
+/* Over the page, it needs an edge against a light frame. Docked, it sits beside the page. */
+body:not(.docked) #sidebar {
+  box-shadow: 1px 0 0 rgba(0, 0, 0, 0.35), 8px 0 24px rgba(0, 0, 0, 0.25);
 }
-body.docked.stowed #sidebar {
-  transform: translateX(-100%);
-}
-body.docked.stowed.peeking #sidebar {
-  transform: none;
+body.docked:not(.overlay) {
+  background: var(--ink);
 }
 
 .brand {
-  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 4px 15px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 4px 0 2px;
 }
-/* The rules in the panel fade at their ends — see --rule. */
-.brand::after,
-.sidebar-footer::before,
-.grid-panel::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  right: 2px;
-  height: 1px;
-  background: var(--rule);
-  pointer-events: none;
-}
-.brand::after {
-  bottom: 0;
-}
-/* The mark is the projector lamp: lit steel with a halo at rest, and the colour of what is on while
-   something plays. The halo is a drop-shadow on the icon rather than a box, so it follows the
-   rounded square and the triangle instead of glowing as a rectangle. */
 .brand-mark {
-  font-size: 20px;
-  color: var(--steel-hot);
-  filter: drop-shadow(0 0 5px rgba(157, 178, 200, 0.55));
-  /* The play triangle is filled from the sprite; the ring is a stroke like every other icon. */
-  transition: opacity 0.45s ease, color 0.6s ease, filter 0.6s ease;
+  font-size: 17px;
+  color: var(--text);
 }
-body.playing .brand-mark {
-  color: color-mix(in srgb, var(--onair) 55%, #fff);
-  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--onair) 80%, transparent));
-}
-/* Marquee lettering, in two weights of light: STREAM in the type's own white, HUB in steel. */
 .brand-text {
   flex: 1;
   min-width: 0;
-  font-family: var(--font-display);
   font-size: 13px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.18em;
+  letter-spacing: -0.005em;
   color: var(--text);
   white-space: nowrap;
-  transition: opacity 0.45s ease;
 }
 .brand-text b {
   font-weight: 600;
-  color: var(--steel);
 }
 
-/* ---- The seam ---- */
-/* While something is playing, the edge where the chrome stops and the picture starts carries the
-   light and breathes.
-   This is the app's only on-air signal, and it needs no lamp of its own: that edge is the one
-   boundary the whole thing has, and it is the last piece still on screen once the sidebar stows —
-   so the strip left behind goes on saying "playing" for free. */
-/* The light is its own layer: a lit copy of the panel's edge, laid exactly over it, that only ever
-   changes opacity. It used to be the panel's own border-color and box-shadow that breathed, and
-   neither of those is anything the compositor can do on its own — every frame of the animation was
-   a repaint of the whole panel, at the refresh rate, for the length of a film. On a 240Hz monitor
-   that is a lot of paint spent on a glow. Opacity on a layer of its own is composited, so the
-   breathing costs nothing the GPU notices. */
-#sidebar::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  /* In the colour of what is on — Netflix red, Twitch purple — mixed toward white for the edge
-     itself, so a dark brand blue still reads as light rather than as a dark outline. */
-  border: 1px solid color-mix(in srgb, var(--onair) 65%, #fff 10%);
-  box-shadow: 0 0 28px -2px color-mix(in srgb, var(--onair) 55%, transparent),
-    inset 0 0 22px -8px color-mix(in srgb, var(--onair) 40%, transparent);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.6s ease;
-}
-/* It breathes twice and then holds, rather than breathing for the length of the film.
-   Composited opacity is cheap to draw, but it is not free: an animation that never ends is a new
-   frame out of this view at the monitor's refresh rate for as long as it runs, and this view sits
-   over the video, so every one of those frames recomposites the picture under it. Measured, the
-   endless breath roughly tripled the GPU process's work while a film played — work the video was
-   competing for, and losing, as dropped frames. Two breaths still say "on air" as playback starts;
-   the steady light that follows goes on saying it for nothing. */
-body.playing #sidebar::after {
-  opacity: 0.6;
-  animation: seam 6.8s ease-in-out 1;
-}
-/* …and only while the panel is actually on screen. Stowed, it is translated out of the window and
-   the chrome view is shrunk to the strip, so there is nothing of it left to see; the strip left
-   behind carries the on-air light in its place, which is what the note above already says it does.
-   Coming back into view restarts the breath, so reaching for the sidebar mid-film still shows it. */
-body.stowed:not(.peeking) #sidebar::after {
-  animation: none;
-}
-/* The panel floats, so the light catches its whole edge rather than one side of it: the border
-   brightens and a steel halo swells around the slab, over the shadow that is already holding it
-   off the picture. It ends on the value it holds, so nothing jumps when it stops. */
-@keyframes seam {
-  0%,
-  50% {
-    opacity: 0.28;
-  }
-  25%,
-  75% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0.6;
-  }
-}
-
-/* As playback starts, a bead of light runs once down the seam — the projector catching. A short
-   lit bar travelling by transform alone, so it is composited, and it runs exactly once: by the time
-   the breaths have settled it has gone. Coming back into view does not replay it; the breaths are
-   enough of a "still on air" for that. */
-#sidebar::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: -1px;
-  width: 2px;
-  height: 22%;
-  border-radius: 2px;
-  background: linear-gradient(
-    180deg,
-    transparent,
-    color-mix(in srgb, var(--onair) 45%, #fff) 50%,
-    transparent
-  );
-  box-shadow: 0 0 14px color-mix(in srgb, var(--onair) 70%, transparent);
-  opacity: 0;
-  pointer-events: none;
-}
-body.playing #sidebar::before {
-  animation: seam-sweep 2.2s cubic-bezier(0.45, 0, 0.25, 1) 0.15s 1 both;
-}
-@keyframes seam-sweep {
-  0% {
-    transform: translateY(-20%);
-    opacity: 0;
-  }
-  12% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateY(360%);
-    opacity: 0;
-  }
-}
-
-/* Hamburger: collapses the sidebar to an icon rail and back. */
+/* Hamburger: collapses the sidebar to the icon rail and back. */
 #btn-collapse {
   width: 28px;
   height: 28px;
@@ -462,21 +222,18 @@ body.playing #sidebar::before {
   border: none;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background var(--ease), transform var(--ease);
+  transition: background var(--ease);
 }
 #btn-collapse:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-#btn-collapse:active {
-  transform: scale(0.92);
+  background: var(--hover);
 }
 .bars,
 .bars::before,
 .bars::after {
   display: block;
-  width: 15px;
+  width: 14px;
   height: 1.5px;
-  border-radius: 2px;
+  border-radius: 1px;
   background: var(--dim);
   transition: background var(--ease);
 }
@@ -490,15 +247,15 @@ body.playing #sidebar::before {
   left: 0;
 }
 .bars::before {
-  top: -5px;
+  top: -4.5px;
 }
 .bars::after {
-  top: 5px;
+  top: 4.5px;
 }
 #btn-collapse:hover .bars,
 #btn-collapse:hover .bars::before,
 #btn-collapse:hover .bars::after {
-  background: var(--steel);
+  background: var(--text);
 }
 
 /* ---- Service list ---- */
@@ -506,121 +263,54 @@ body.playing #sidebar::before {
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   flex: 1;
   overflow-y: auto;
 }
 
-/* No card, no border — a row is a line of type with a light beside it. The left padding is what
-   holds that light, so the active marker sits inside the scroll container's padding box and the
-   list needs no negative-margin trick to keep it from being clipped. */
 .service {
   display: flex;
   align-items: center;
-  /* Tight, because the row has to hold a mark, the name, a blocked count and a delete button
-     inside 220px — a roomier gap is what clips "Prime Video" to "Prime …". */
   gap: 9px;
-  padding: 8px 8px 8px 14px;
-  border-radius: var(--radius);
+  height: 32px;
+  flex-shrink: 0;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
   color: var(--dim);
   cursor: pointer;
   position: relative;
   transition: background var(--ease), color var(--ease);
 }
-/* The light marking the row that is showing: a short lit bar in the service's own colour, held at
-   zero height until the row is chosen and then drawn out from its middle. Scaled rather than
-   resized, so the growth is composited. */
-.service::before {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 50%;
-  width: 3px;
-  height: 18px;
-  margin-top: -9px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--brand) 70%, #fff 30%);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--brand) 85%, transparent);
-  transform: scaleY(0);
-  opacity: 0;
-  transition: transform var(--ease-move), opacity 0.2s ease;
-}
-/* Aimed at: the faintest wash of the service's colour, so the row says whose it is before it is
-   chosen. */
 .service:hover {
   color: var(--text);
-  background: color-mix(in srgb, var(--brand) 10%, rgba(255, 255, 255, 0.035));
+  background: var(--hover);
 }
-.service:active {
-  transform: scale(0.985);
-}
-/* The row that is showing, lit in its own colour: a wash that is strongest at the bar and fades
-   across the row, and a hairline of the same light around it. Against a white frame behind the
-   glass the strongest point of the wash keeps the name above 4.5:1 for every shipped colour —
-   which is why it stops at 26% rather than going richer. */
 .service.active {
   color: var(--text);
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--brand) 26%, transparent),
-    color-mix(in srgb, var(--brand) 7%, transparent) 78%
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 30%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-.service.active::before {
-  transform: scaleY(1);
-  opacity: 1;
+  background: var(--selected);
 }
 
-/* The service's own mark is the poster on the wall: dimmed while the row is at rest and lit to
-   its true colour when it is active or aimed at. The colour is set inline from the service list,
-   so nothing here may paint over it — the dimming is a filter, not an overlay. */
+/* The service's mark: its own colour, at full strength, small and square-ish. */
 .service .icon {
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  font-family: var(--font-display);
-  font-size: 13px;
+  border-radius: 5px;
+  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.02em;
   color: #fff;
-  /* A dark ring to seat the mark on the glass, and a hairline of light along its top so it catches
-     the same light the panel does. */
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  /* Unlit means darker, not paler: desaturating a bright brand colour turns it milky, which
-     reads as "washed out" rather than "in shadow". Brightness alone keeps the mark recognisably
-     Netflix-red or Twitch-purple while it waits its turn. */
-  filter: brightness(0.58);
-  transition: filter 0.2s ease, box-shadow 0.2s ease, transform var(--ease-move);
-}
-.service:hover .icon,
-.service.active .icon {
-  filter: none;
-}
-/* Lit, the mark throws its own light onto the glass around it. */
-.service.active .icon {
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 0 16px -3px color-mix(in srgb, var(--brand) 80%, transparent);
-}
-.service:hover .icon {
-  transform: scale(1.06);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
 }
 
-/* Now playing: three bars dancing in the row that is on, where the blocked count would be. They
-   dance a few beats as playback starts and then hold, mid-step — the same rule as the seam: an
-   animation that never ends is a frame out of this view, over the picture, for the whole film.
-   Scaled rather than resized, so the dance is composited. Not in grid mode, where several rows
-   are lit at once and "the one playing" is not something this view knows. */
+/* Now playing: three small bars where the blocked count would be. Finite, then they hold. */
 .service .eq {
   display: none;
   flex-shrink: 0;
   align-items: flex-end;
   gap: 2px;
-  height: 11px;
+  height: 10px;
 }
 body.playing:not(.grid-mode) .service.active .eq {
   display: flex;
@@ -630,27 +320,28 @@ body.playing:not(.grid-mode) .service.active .shield {
 }
 .service .eq i {
   display: block;
-  width: 2.5px;
+  width: 2px;
   height: 100%;
   border-radius: 1px;
-  background: color-mix(in srgb, var(--brand) 55%, #fff);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--brand) 70%, transparent);
+  background: var(--accent-text);
   transform-origin: bottom;
-  transform: scaleY(0.5);
+  transform: scaleY(var(--eq-rest, 0.5));
   animation: eq 0.86s ease-in-out 10 alternate;
 }
+.service .eq i:nth-child(1) {
+  --eq-rest: 0.5;
+}
 .service .eq i:nth-child(2) {
-  transform: scaleY(0.85);
+  --eq-rest: 0.85;
   animation-duration: 0.62s;
   animation-delay: -0.2s;
 }
 .service .eq i:nth-child(3) {
-  transform: scaleY(0.35);
+  --eq-rest: 0.35;
   animation-duration: 0.74s;
   animation-delay: -0.4s;
 }
-/* An even count with alternate, so each bar comes to rest on its own `from` — the uneven skyline
-   it started on, rather than three bars of the same height. */
+/* Even count with alternate, so each bar comes to rest on its own `from`. */
 @keyframes eq {
   from {
     transform: scaleY(var(--eq-rest, 0.5));
@@ -659,25 +350,13 @@ body.playing:not(.grid-mode) .service.active .shield {
     transform: scaleY(1);
   }
 }
-.service .eq i:nth-child(1) {
-  --eq-rest: 0.5;
-}
-.service .eq i:nth-child(2) {
-  --eq-rest: 0.85;
-}
-.service .eq i:nth-child(3) {
-  --eq-rest: 0.35;
-}
 body.stowed:not(.peeking) .service .eq i {
   animation: none;
 }
 
-/* A service's own logo, learned from its site (renderer.js paintMark). One rule for every place a
-   mark is drawn — the rows, the quick switch, the removed list, the grid preview — since each sets
-   only its own size and corner. A free-standing mark sits inset on a dark tile of the window's own
-   ink; an app-style icon that already fills its square is given the whole tile. */
+/* A service's own logo, learned from its site (renderer.js paintMark). Used by every mark. */
 .logo {
-  background-color: #10141b;
+  background-color: #1d1e22;
   background-repeat: no-repeat;
   background-position: center;
   background-size: 72%;
@@ -689,35 +368,31 @@ body.stowed:not(.peeking) .service .eq i {
 .service .label {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
-  font-weight: 450;
-  letter-spacing: 0.005em;
+  font-size: 13px;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Per-service blocked count. Deliberately quiet: it is a reassurance that the blocker is working,
-   not a number anyone reads closely, and the service's name matters more than it does — so no
-   pill, no background, and it gives up its own width before the label does. */
+/* Per-service blocked count: quiet, and it gives up its width before the label does. */
 .service .shield {
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   color: var(--dim-2);
 }
-/* Blocking deliberately off here, while it is on elsewhere. */
+/* Blocking turned off for this site while it is on elsewhere. */
 .service .shield.off {
-  color: var(--exit-text);
+  color: var(--danger-text);
   font-size: 11px;
 }
-/* The delete button appears on hover (or keyboard focus) and takes the shield/eq's place without
-   reserving 29px of dead flex space at rest, so longer service names keep their full width. */
+/* The delete button takes the count's place on hover or focus, without reserving space at rest. */
 body:not(.grid-mode):not(.collapsed) .service:hover,
 body:not(.grid-mode):not(.collapsed) .service:has(.del:focus-visible) {
-  padding-right: 32px;
+  padding-right: 30px;
 }
 .service:hover .shield,
 .service:has(.del:focus-visible) .shield,
@@ -729,7 +404,7 @@ body:not(.grid-mode):not(.collapsed) .service:has(.del:focus-visible) {
 
 .service .del {
   position: absolute;
-  right: 8px;
+  right: 6px;
   top: 50%;
   transform: translateY(-50%);
   display: grid;
@@ -747,42 +422,40 @@ body:not(.grid-mode):not(.collapsed) .service:has(.del:focus-visible) {
   opacity: 0;
   transition: opacity var(--ease), background var(--ease), color var(--ease);
 }
-/* Revealed on focus as well as hover, or tabbing to it lands on a button nobody can see. */
 .service:hover .del,
 .service .del:focus-visible {
   opacity: 1;
 }
 .service .del:hover {
-  background: var(--exit);
-  color: #fff;
+  background: rgba(214, 69, 75, 0.18);
+  color: var(--danger-text);
 }
 .service.dragging {
   opacity: 0.4;
-  background: var(--gun-raised);
+  background: var(--selected);
 }
 
-/* Which panes a service occupies, so the list mirrors the tiling. One badge per pane — a service
-   tiled twice shows two — and each closes its own pane. */
+/* Which grid panes a service occupies; each badge closes its own pane. */
 .service .grid-num {
   flex-shrink: 0;
-  min-width: 15px;
-  height: 15px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 4px;
-  border: 1px solid var(--steel-edge);
+  border: 1px solid var(--border-strong);
   border-radius: 4px;
   background: transparent;
-  color: var(--steel);
+  color: var(--dim);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
-  line-height: 13px;
+  line-height: 14px;
   text-align: center;
   cursor: pointer;
   transition: background var(--ease), color var(--ease), border-color var(--ease);
 }
 .service .grid-num:hover:not(:disabled) {
-  background: var(--exit);
-  border-color: var(--exit);
+  background: var(--danger);
+  border-color: var(--danger);
   color: #fff;
 }
 .service .grid-num:disabled {
@@ -790,60 +463,39 @@ body:not(.grid-mode):not(.collapsed) .service:has(.del:focus-visible) {
   opacity: 0.55;
 }
 
-/* In grid mode the row's job is managing panes: the badges stay put (they have to be clickable,
-   so they cannot yield to hover the way the shield does) and the remove-service × stands down,
-   along with the blocked count, which would otherwise fight for the same spot. */
 body.grid-mode #sidebar .service .shield,
 body.grid-mode #sidebar .service .del {
   display: none;
 }
-/* A full grid has no room for another pane, so rows stop reading as add targets. */
 body.grid-full #service-list .service {
   cursor: default;
 }
 
-/* ---- Grid panel: the panes, their arrangement, and how to use them ---- */
-/* In the sidebar, not in a panel over the window: the sidebar is hidden until it is reached for, so
-   these cost nothing at rest — and controls that cover the picture only while you are using them
-   still cover the picture.
-   A rule above it, because the service list scrolls under this panel: without one the last row
-   visible looks like the end of the list rather than the point where it is clipped. */
+/* ---- Grid panel ---- */
 .grid-panel {
-  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding-top: 13px;
-}
-.grid-panel::before {
-  top: 0;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 .grid-panel[hidden] {
   display: none;
 }
 
-/* The panes drawn as they are actually tiled on screen — the same arrangement gridRects() gives
-   the real views, at sidebar scale. A flat row of chips could say which pane came first but never
-   what the screen would look like; this says both, and dragging a tile moves the pane (and its
-   view, so nothing reloads and nothing playing is interrupted). */
+/* The panes as they are tiled on screen (mirrors gridRects() in views.js). Drag a tile to move it. */
 .grid-preview {
   display: grid;
   gap: 3px;
   aspect-ratio: 16 / 10;
-  padding: 4px;
-  border: 1px solid var(--edge);
+  padding: 3px;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  /* A little screen: the window's own ink, sunk into the glass. */
   background: var(--ink);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55);
 }
-/* One pane fills the screen whatever the arrangement says, so this must come after — and beat —
-   nothing: no arrangement rule below matches a count of one. */
 .grid-preview[data-count="1"] {
   grid-template: 1fr / 1fr;
 }
-/* Packed: two columns once there is more than one pane, and three panes put the odd one across
-   the full bottom row rather than leaving a hole. Mirrors gridRects() in views.js. */
 .grid-preview[data-layout="auto"][data-count="2"] {
   grid-template: 1fr / 1fr 1fr;
 }
@@ -854,7 +506,6 @@ body.grid-full #service-list .service {
 .grid-preview[data-layout="auto"][data-count="3"] .pane-tile:nth-child(3) {
   grid-column: span 2;
 }
-/* Stacked. */
 .grid-preview[data-layout="rows"][data-count="2"] {
   grid-template: 1fr 1fr / 1fr;
 }
@@ -864,7 +515,6 @@ body.grid-full #service-list .service {
 .grid-preview[data-layout="rows"][data-count="4"] {
   grid-template: 1fr 1fr 1fr 1fr / 1fr;
 }
-/* Side by side. */
 .grid-preview[data-layout="columns"][data-count="2"] {
   grid-template: 1fr / 1fr 1fr;
 }
@@ -881,24 +531,16 @@ body.grid-full #service-list .service {
   place-items: center;
   min-width: 0;
   min-height: 0;
-  border-radius: 5px;
-  /* Each pane glows faintly in the colour of what is in it, so the arrangement reads at a glance
-     as "Netflix top left, Twitch along the bottom" before any mark is made out. */
-  background: linear-gradient(
-    155deg,
-    color-mix(in srgb, var(--brand) 30%, #161a22),
-    color-mix(in srgb, var(--brand) 9%, #101319)
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 28%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-radius: 4px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--border);
   cursor: grab;
-  transition: filter var(--ease), box-shadow var(--ease);
+  transition: background var(--ease), box-shadow var(--ease);
 }
 .pane-tile:hover,
 .pane-tile:focus-visible {
-  filter: brightness(1.2);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 60%, transparent),
-    0 0 12px -3px color-mix(in srgb, var(--brand) 70%, transparent);
+  background: #222328;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 .pane-tile:active {
   cursor: grabbing;
@@ -906,14 +548,10 @@ body.grid-full #service-list .service {
 .pane-tile.dragging {
   opacity: 0.4;
 }
-/* The same coloured initial the service row uses, so a tile is identifiable at a glance without
-   room for the name. */
 .pane-tile-mark {
   width: 18px;
   height: 18px;
-  border-radius: 5px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-  font-family: var(--font-display);
+  border-radius: 4px;
   font-size: 10px;
   font-weight: 600;
   line-height: 18px;
@@ -925,12 +563,10 @@ body.grid-full #service-list .service {
   top: 2px;
   left: 4px;
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 9px;
   font-variant-numeric: tabular-nums;
   color: var(--dim-2);
 }
-/* Closing a pane from the tile itself is the obvious gesture once the arrangement is on screen;
-   the numbered badges in the list do the same thing from the other direction. */
 .pane-close {
   position: absolute;
   top: 1px;
@@ -956,127 +592,103 @@ body.grid-full #service-list .service {
   opacity: 1;
 }
 .pane-close:hover {
-  background: var(--exit);
+  background: var(--danger);
   color: #fff;
 }
-/* The sole remaining pane cannot be closed — an empty grid would show nothing, and the grid
-   toggle is the way out of the mode. */
 .pane-close[hidden] {
   display: none;
 }
 
-/* Arrangement picker. A segmented row rather than a cycling button, so which arrangements exist —
-   and which is in use — is visible without clicking through them. */
-/* Sunk into the glass as a tray, with the chosen arrangement standing up out of it — the same
-   material as the toolbar below. */
-.grid-layout,
-.toolbar {
-  padding: 3px;
-  border-radius: var(--radius);
-  background: rgba(0, 0, 0, 0.3);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.035);
-}
+/* Arrangement picker: a segmented control. */
 .grid-layout {
   display: flex;
   gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--field);
 }
 .grid-layout button {
   flex: 1;
   display: grid;
   place-items: center;
-  height: 26px;
+  height: 24px;
   padding: 0;
-  border: 1px solid transparent;
+  border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--dim-2);
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
-  transition: background var(--ease), color var(--ease), border-color var(--ease),
-    box-shadow var(--ease), transform var(--ease);
+  transition: background var(--ease), color var(--ease);
 }
 .grid-layout button:hover:not(:disabled) {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
-}
-.grid-layout button:active:not(:disabled) {
-  transform: scale(0.92);
+  background: var(--hover);
 }
 .grid-layout button.active {
-  color: var(--steel-hot);
-  border-color: var(--steel-edge);
-  background: linear-gradient(180deg, rgba(157, 178, 200, 0.26), rgba(157, 178, 200, 0.12));
-  box-shadow: 0 0 12px -4px var(--steel-glow), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: var(--text);
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
-/* One pane has no arrangement to speak of; dim the row rather than removing it, so the sidebar
-   does not reflow every time a pane is added or closed. */
+/* Dimmed rather than removed, so the sidebar does not reflow as panes come and go. */
 .grid-layout button:disabled {
   opacity: 0.35;
   cursor: default;
 }
 
 .grid-hint {
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.45;
   color: var(--dim-2);
+  padding: 0 2px;
 }
 
-/* ---- Removed-services button ---- */
+/* ---- Removed services: a row in the same family as the services above it ---- */
 .list-actions {
   display: flex;
-  gap: 7px;
 }
 .list-actions button {
   flex: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
-  color: var(--dim-2);
-  border: 1px solid var(--edge);
-  border-radius: var(--radius);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  padding: 8px 6px;
-  font-family: var(--font-display);
-  font-size: 11px;
+  gap: 9px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  background: transparent;
+  color: var(--dim);
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
   font-weight: 500;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+  text-align: left;
   cursor: pointer;
-  transition: color var(--ease), border-color var(--ease), background var(--ease),
-    transform var(--ease);
+  transition: color var(--ease), background var(--ease);
+}
+.list-actions button > span:first-of-type {
+  flex: 1;
 }
 .list-actions button:hover {
-  color: var(--steel-hot);
-  border-color: var(--steel-edge);
-  background: var(--steel-wash);
-}
-.list-actions button:active {
-  transform: scale(0.97);
+  color: var(--text);
+  background: var(--hover);
 }
 .list-actions button .ico {
-  font-size: 13px;
+  font-size: 15px;
 }
 #removed-count {
   font-family: var(--font-mono);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0;
   color: var(--dim-2);
 }
 
 /* ---- Footer: navigation, version, settings ---- */
 .sidebar-footer {
-  position: relative;
-  padding-top: 13px;
-}
-.sidebar-footer::before {
-  top: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 
-/* The tray itself is shared with the arrangement picker, above. */
 .toolbar {
   display: flex;
   gap: 2px;
@@ -1088,32 +700,25 @@ body.grid-full #service-list .service {
   height: 30px;
   background: transparent;
   color: var(--dim);
-  border: 1px solid transparent;
+  border: none;
   border-radius: var(--radius-sm);
   padding: 0;
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
-  transition: color var(--ease), background var(--ease), border-color var(--ease),
-    box-shadow var(--ease), transform var(--ease);
+  transition: color var(--ease), background var(--ease);
 }
-/* A key that rises to meet the pointer and gives under the click. */
 .toolbar button:hover {
-  color: var(--steel-hot);
-  background: rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 3px rgba(0, 0, 0, 0.3);
+  color: var(--text);
+  background: var(--hover);
 }
 .toolbar button:active {
-  transform: scale(0.9);
-  background: rgba(0, 0, 0, 0.3);
-  box-shadow: none;
+  background: var(--selected);
 }
-/* Grid-view toggle while it is on: lit, so the mode is obvious at a glance. */
+/* Grid toggle while it is on. */
 .toolbar button.active {
-  color: var(--steel-hot);
-  border-color: var(--steel-edge);
-  background: linear-gradient(180deg, rgba(157, 178, 200, 0.26), rgba(157, 178, 200, 0.12));
-  box-shadow: 0 0 12px -4px var(--steel-glow), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: var(--accent-text);
+  background: var(--accent-wash);
 }
 
 .app-meta {
@@ -1121,237 +726,115 @@ body.grid-full #service-list .service {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 6px;
+  padding-left: 8px;
 }
 #app-version {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: var(--dim-2);
 }
 
-/* The settings window's update button, and the sidebar's gear that leads to it. */
+/* Secondary buttons: the settings window's update button and the sidebar's settings button. */
 #btn-update,
 #btn-settings {
-  position: relative; /* for the update pulse drawn over it, below */
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+  height: 28px;
+  padding: 0 10px;
+  background: transparent;
   color: var(--dim);
-  border: 1px solid var(--edge);
-  border-radius: 999px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.25);
-  padding: 6px 12px;
-  font-family: var(--font-display);
-  font-size: 11px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
   font-weight: 500;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
   cursor: pointer;
-  transition: color var(--ease), border-color var(--ease), background var(--ease),
-    transform var(--ease);
+  transition: color var(--ease), background var(--ease), border-color var(--ease);
 }
-#btn-update:hover,
 #btn-settings:hover {
-  color: var(--steel-hot);
-  border-color: var(--steel-edge);
-  background: var(--steel-wash);
+  color: var(--text);
+  background: var(--hover);
 }
-#btn-update:active:not(:disabled),
-#btn-settings:active {
-  transform: scale(0.96);
+#btn-settings .gear {
+  font-size: 14px;
+}
+/* In the settings sheet the update button is a real button, bordered. */
+#btn-update {
+  border: 1px solid var(--border-strong);
+  background: var(--raised);
+  color: var(--text);
+}
+#btn-update:hover:not(:disabled) {
+  background: #222328;
 }
 #btn-update:disabled {
   opacity: 0.55;
   cursor: default;
 }
-#btn-settings .gear {
-  font-size: 13px;
-  line-height: 1;
-  transition: transform 0.3s ease;
+/* An update is waiting: the button becomes the primary action. */
+#btn-update.has-update {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
 }
-/* The gear turns as it is aimed at — the one bit of movement the footer gets. */
-#btn-settings:hover .gear {
-  transform: rotate(45deg);
+#btn-update.has-update:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+/* The sidebar's settings button only has to say that one is waiting: an accent dot. */
+#btn-settings.has-update .btn-label::after,
+body.collapsed.update-available #app-version::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+body.collapsed.update-available #app-version {
+  color: var(--accent-text);
 }
 
 /* ---- Stowing ---- */
-/* While something is playing the chrome is not what anyone is looking at, and it is sitting on the
-   picture — so it leaves, rather than merely dimming the way it did when it sat beside the film.
-   The sidebar slides out of the window and main.js shrinks the chrome view to the strip below,
-   which hands the whole left edge back to the video, clicks included. Reaching for the strip brings
-   it in again.
-   Nothing resizes: the service views keep the bounds they had, so the page being watched never
-   reflows. It is a transform and a view width, nothing else. */
-/* Far enough to take the shadow and the left inset with it — translating by its own width alone
-   would leave the panel's rounded left edge sitting in the window. */
+/* While something plays the sidebar slides off the edge and main.js shrinks the chrome view to the
+   strip below. Nothing resizes: it is a transform and a view width. */
 body.stowed #sidebar {
-  transform: translateX(calc(-100% - var(--float) - 6px));
+  transform: translateX(calc(-100% - 2px));
+  box-shadow: none;
 }
 body.stowed.peeking #sidebar {
   transform: none;
 }
 
-/* What is left once the sidebar is away: the seam, on its own. It is the same edge the sidebar
-   carries, so the on-air light simply goes on down it and nothing else has to be drawn. */
+/* What is left while the sidebar is away: a reach target with a hairline at its edge. */
 .edge-strip {
   position: fixed;
   top: 0;
   left: 0;
   width: var(--peek-width);
   height: 100%;
-  /* The strip is all reach target and almost no mark: a wash that fades out well before its own
-     edge, so widening the thing you aim at did not widen what sits on the picture. */
-  background: linear-gradient(90deg, rgba(157, 178, 200, 0.1), transparent 45%);
 }
-/* What is actually drawn: a hairline pill, held off the top and bottom the same distance the panel
-   is. It is the panel's own lit edge, left behind — so it reads as the thing that comes back, and
-   it carries the on-air light while the sidebar is away. */
 .edge-strip::after {
   content: "";
   position: absolute;
-  left: 3px;
-  top: var(--float);
-  bottom: var(--float);
+  left: 0;
+  top: 0;
+  bottom: 0;
   width: 2px;
-  border-radius: 2px;
-  background: rgba(157, 178, 200, 0.26);
+  background: rgba(255, 255, 255, 0.1);
+  transition: background var(--ease);
 }
-/* The lit version of the same pill, over it, changing in opacity alone — see #sidebar::after for
-   why the light is a layer of its own rather than the pill's colour changing. This one matters
-   more: it is on screen for the whole of every film, since the strip is what is left once the
-   sidebar has stowed — which is exactly why it breathes twice and then holds rather than breathing
-   for two hours over the picture (see #sidebar::after). */
-.edge-strip::before {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: var(--float);
-  bottom: var(--float);
-  width: 2px;
-  border-radius: 2px;
-  /* The colour of what is on, as the panel's own seam is — see #sidebar::after. */
-  background: color-mix(in srgb, var(--onair) 60%, #fff 25%);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--onair) 60%, transparent);
-  opacity: 0;
+.edge-strip:hover::after {
+  background: var(--accent);
 }
 .edge-strip[hidden] {
   display: none;
 }
-body.playing .edge-strip::before {
-  opacity: 0.6;
-  animation: seam-strip 6.8s ease-in-out 1;
-}
-@keyframes seam-strip {
-  0%,
-  50% {
-    opacity: 0;
-  }
-  25%,
-  75% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0.6;
-  }
-}
 
-/* ---- An update is waiting ---- */
-/* A slow pulse of steel: enough to catch the eye on a glance at the sidebar, not so much that it
-   nags at someone who is trying to watch something. A few pulses and then it rests, lit, rather
-   than pulsing for as long as the update goes uninstalled — which can be the whole of a film, and an
-   animation that never ends is a frame out of the chrome at the monitor's refresh rate, over the
-   picture, for all of that time (see the seam, above). It pulses again each time the sidebar comes
-   back into view, which is when there is someone looking at it to catch the eye of. */
-@keyframes update-pulse {
-  0%,
-  100% {
-    opacity: 0;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-#btn-update.has-update,
-#btn-settings.has-update {
-  color: var(--steel);
-  border-color: var(--steel-edge);
-  background: var(--steel-wash);
-}
-/* The pulse is a lit copy of the button's edge over it, breathing in opacity — the same treatment
-   as the seam, for the same reason: border-color and box-shadow are a repaint per frame, opacity is
-   not. */
-#btn-update.has-update::before,
-#btn-settings.has-update::before {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  border: 1px solid var(--steel);
-  box-shadow: 0 0 9px rgba(143, 163, 184, 0.4);
-  opacity: 0;
-  pointer-events: none;
-  animation: update-pulse 2.4s ease-in-out 3;
-}
-#btn-update.has-update:hover::before,
-#btn-settings.has-update:hover::before {
-  animation-play-state: paused; /* settle once it is being aimed at */
-  opacity: 1;
-}
-
-/* The update itself is installed from the settings window, so the sidebar's gear only has to say
-   that one is waiting. */
-#btn-settings.has-update .btn-label::after {
-  content: "";
-  display: inline-block;
-  width: 4px;
-  height: 4px;
-  margin-left: 5px;
-  vertical-align: middle;
-  border-radius: 50%;
-  background: var(--steel);
-  box-shadow: 0 0 6px var(--steel-glow);
-}
-
-/* Collapsed to the rail the gear has no label, so put the mark on the version instead — the only
-   part of the footer still carrying text. */
-body.collapsed.update-available #app-version {
-  color: var(--steel);
-}
-body.collapsed.update-available #app-version::after {
-  content: "";
-  display: inline-block;
-  width: 4px;
-  height: 4px;
-  margin-left: 4px;
-  vertical-align: middle;
-  border-radius: 50%;
-  background: var(--steel);
-  box-shadow: 0 0 6px var(--steel-glow);
-  animation: update-dot 2.4s ease-in-out 3;
-}
-/* Ends where it rests, fully lit, so nothing jumps when the pulses run out. */
-@keyframes update-dot {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
-/* Stowed, none of it is on screen, so there is nothing to pulse for; peeking starts it over. */
-body.stowed:not(.peeking) #btn-settings.has-update::before,
-body.stowed:not(.peeking).collapsed.update-available #app-version::after {
-  animation: none;
-}
-
-/* Respect a reduced-motion preference. The sidebar still stows — that is a state, not an animation
-   — but it goes instantly rather than sliding, and nothing pulses or turns. The seam still lights
-   while something is playing; it goes straight to the steady light it would have settled on
-   anyway, without the two breaths first, so the on-air signal survives. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1360,14 +843,6 @@ body.stowed:not(.peeking).collapsed.update-available #app-version::after {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
-  #btn-update.has-update::before,
-  #btn-settings.has-update::before,
-  body.collapsed.update-available #app-version::after {
-    opacity: 1;
-  }
-  #btn-settings:hover .gear {
-    transform: none;
-  }
 }
 
 /* ---- Collapsed sidebar (icon rail) ---- */
@@ -1375,11 +850,11 @@ body.collapsed {
   --sidebar-width: 56px;
 }
 body.collapsed #sidebar {
-  padding: 16px 8px 14px;
+  padding: 10px 8px;
 }
 body.collapsed .brand {
   justify-content: center;
-  padding: 2px 0 14px;
+  padding: 0;
 }
 body.collapsed .brand-text,
 body.collapsed .brand-mark,
@@ -1388,39 +863,22 @@ body.collapsed #sidebar .service .label {
 }
 body.collapsed #sidebar .service {
   justify-content: center;
-  padding: 7px 0;
+  padding: 0;
   gap: 0;
+  height: 36px;
 }
-/* The rail's rows are barely wider than the mark, so a bar beside it would sit on it. Lit, the mark
-   wears a ring of its own colour instead — the same light, moved to where there is room for it. */
-body.collapsed #sidebar .service::before {
-  display: none;
-}
-body.collapsed #sidebar .service.active {
-  background: color-mix(in srgb, var(--brand) 16%, transparent);
-}
-/* A touch smaller in the rail, so the ring has room inside the list's clip on either side. */
 body.collapsed #sidebar .service .icon {
-  width: 24px;
-  height: 24px;
-}
-body.collapsed #sidebar .service.active .icon {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 65%, #fff 20%),
-    0 0 14px -2px color-mix(in srgb, var(--brand) 80%, transparent);
+  width: 22px;
+  height: 22px;
 }
 body.collapsed .toolbar {
   flex-direction: column;
 }
-/* Stacked, the buttons keep their own height; flex: 1 would share out a height the column does
-   not have, and squeeze them to the size of their icons. */
+/* Stacked, the buttons keep their own height rather than sharing out one the column lacks. */
 body.collapsed .toolbar button {
   flex: none;
-  height: 26px;
+  height: 28px;
 }
-/* The blocked count goes with the label: in the rail there is no name beside it to say what the
-   number counts, so it reads as a stray digit crammed against the mark. The grid panel and the
-   removed button have no sensible form in 56px either — the preview needs a readable aspect and
-   the picker is a labelled row of three. */
 body.collapsed #sidebar .service .del,
 body.collapsed #sidebar .service .shield,
 body.playing:not(.grid-mode).collapsed #sidebar .service.active .eq,
@@ -1428,108 +886,90 @@ body.collapsed #sidebar .service .grid-num,
 body.collapsed .grid-panel {
   display: none;
 }
-/* The Removed button stays, as its icon alone: the quick switch's empty list sends people to it,
-   and in the rail there would otherwise be no way there at all. renderer.js names it outright,
-   since the word it is read by is one of the things dropped here. */
+/* The Removed button stays as its icon; renderer.js gives it an accessible name. */
 body.collapsed .list-actions button {
-  padding: 8px 0;
+  justify-content: center;
+  padding: 0;
 }
 body.collapsed .list-actions button > span {
   display: none;
 }
-/* No room beside the version in the rail, so the gear drops its label and sits under it. */
 body.collapsed .app-meta {
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+  padding-left: 0;
 }
 body.collapsed #btn-settings {
   justify-content: center;
   width: 100%;
-  padding: 6px 0;
+  padding: 0;
 }
 body.collapsed #btn-settings .btn-label {
   display: none;
 }
 body.collapsed #btn-settings .gear {
-  font-size: 14px;
+  font-size: 15px;
 }
-/* The on-air signal needs no room in the rail: it is the sidebar's own edge, which the rail still
-   has. Nothing to reposition. */
 
 /* ---- Right-click menu on a service ---- */
 .context-menu {
   position: fixed;
   z-index: 50;
-  min-width: 210px;
-  padding: 6px;
-  border: 1px solid var(--edge-strong);
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  background: var(--sheen), var(--gun-raised);
-  box-shadow: var(--lift-high);
-  animation: pop 0.13s cubic-bezier(0.32, 0.72, 0, 1);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  animation: pop 0.1s ease-out;
 }
-/* Everything that appears over the panel arrives the same way: from just under where it lands, and
-   quickly. Enough to say "this came from there" and not enough to wait for. */
 @keyframes pop {
   from {
-    transform: translateY(-4px) scale(0.985);
+    transform: translateY(-2px);
     opacity: 0;
   }
 }
-/* Headed with the service's name and a lamp in its colour, so it is plain which row the menu
-   belongs to once the pointer has left it. */
+/* Which row the menu belongs to, once the pointer has left it. */
 .context-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 9px 9px;
+  padding: 6px 8px 7px;
   margin-bottom: 4px;
-  font-family: var(--font-display);
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--dim);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  border-bottom: 1px solid var(--edge);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim-2);
+  border-bottom: 1px solid var(--border);
 }
 .context-title::before {
   content: "";
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   flex-shrink: 0;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--brand) 70%, #fff 30%);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--brand) 85%, transparent);
+  border-radius: 2px;
+  background: var(--brand);
 }
 .context-item {
   display: block;
   width: 100%;
   text-align: left;
-  padding: 8px 10px;
+  height: 30px;
+  padding: 0 8px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
-  font-family: var(--font-body);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
-  transition: background var(--ease), color var(--ease);
 }
-/* `display: block` above is an author rule, so it outranks the UA stylesheet's `[hidden]` no matter
-   the specificity — without this, an item hidden from script (Change server, which only a
-   self-hosted service has) would go on showing on every service. Same trap as .sheet[hidden] and
-   the others below. */
+/* Author `display: block` would otherwise outrank the UA's [hidden]. */
 .context-item[hidden] {
   display: none;
 }
 .context-item:hover:not(:disabled),
 .context-item:focus-visible {
-  background: var(--steel-wash);
-  color: var(--steel-hot);
+  background: var(--selected);
 }
-/* The item the arrows are on is lit exactly as the one under the pointer is — a different look for
-   the same "this one" would read as two different things being chosen. The wash says it; the
-   global focus ring on top of it would only crowd an item that is already lit edge to edge. */
 .context-item:focus-visible {
   outline: none;
 }
@@ -1537,25 +977,22 @@ body.collapsed #btn-settings .gear {
   color: var(--dim-2);
   cursor: default;
 }
+.context-item.danger {
+  color: var(--danger-text);
+}
 .context-item.danger:hover:not(:disabled),
 .context-item.danger:focus-visible {
-  background: var(--exit);
-  color: #fff;
+  background: rgba(214, 69, 75, 0.16);
 }
 
 /* ---- Sheets (settings, removed services) ---- */
-/* These were windows of their own until the chrome could cover the whole window: a 220px sidebar
-   had nowhere to put a panel, and the service view owned everything to its right. Now they are
-   sheets over the page. The scrim is what puts one in front of the page rather than floating in it,
-   and it doubles as the click target that dismisses it. */
-/* Darker toward the edges than the middle — a vignette, the way a cinema dims, rather than a flat
-   grey sheet over the picture. */
+/* A panel down the right-hand side over a dimmed page; the scrim also dismisses it. */
 .scrim {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: radial-gradient(ellipse at 50% 40%, rgba(6, 8, 12, 0.38), rgba(6, 8, 12, 0.72));
-  animation: fade 0.22s ease;
+  background: rgba(0, 0, 0, 0.55);
+  animation: fade 0.15s ease;
 }
 @keyframes fade {
   from {
@@ -1566,100 +1003,50 @@ body.collapsed #btn-settings .gear {
   display: none;
 }
 
-/* A sheet floats the way the panel does — held off the window's edges, rounded, lifted — rather
-   than being pinned to the right-hand side of the screen. Same material, one step denser, because
-   it is in front of the picture *and* in front of the panel. */
 .sheet {
   position: fixed;
-  top: var(--float);
-  right: var(--float);
+  top: 0;
+  right: 0;
   z-index: 41;
   display: flex;
   flex-direction: column;
-  width: min(480px, 62vw);
-  height: calc(100% - var(--float) * 2);
-  background: var(--sheen), var(--gun-raised);
-  border: 1px solid var(--edge-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--lift-high);
-  overflow: hidden; /* so the head and body stay inside the rounded corners */
+  width: min(460px, 62vw);
+  height: 100%;
+  background: var(--panel);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
   animation: sheet-in var(--ease-move);
 }
 .sheet[hidden] {
   display: none;
 }
+/* The sheet takes focus itself when it opens (tabindex=-1) so Tab starts inside it; that is not
+   something to draw a ring around. */
+.sheet:focus,
+.sheet:focus-visible {
+  outline: none;
+}
 @keyframes sheet-in {
   from {
-    transform: translateX(28px) scale(0.99);
-    opacity: 0;
-  }
-}
-/* What is on the sheet follows it in, a beat behind and one after another, so it settles rather
-   than arrives all at once. Replays each time the sheet opens, since [hidden] takes it out of
-   rendering altogether. */
-.sheet-body > * {
-  animation: rise 0.42s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-.sheet-body > :nth-child(2) {
-  animation-delay: 30ms;
-}
-.sheet-body > :nth-child(3) {
-  animation-delay: 60ms;
-}
-.sheet-body > :nth-child(4) {
-  animation-delay: 90ms;
-}
-.sheet-body > :nth-child(5) {
-  animation-delay: 120ms;
-}
-.sheet-body > :nth-child(6) {
-  animation-delay: 150ms;
-}
-.sheet-body > :nth-child(n + 7) {
-  animation-delay: 180ms;
-}
-@keyframes rise {
-  from {
-    transform: translateY(8px);
+    transform: translateX(24px);
     opacity: 0;
   }
 }
 
 .sheet-head {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 20px 22px 16px;
+  height: 52px;
+  padding: 0 14px 0 24px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
-.sheet-head::after {
-  content: "";
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 0;
-  height: 1px;
-  background: var(--rule);
-}
-/* The title gets the same lit tick as the sections under it, larger — one family of headings. */
 .sheet-head h1 {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  font-family: var(--font-display);
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-}
-.sheet-head h1::before {
-  content: "";
-  width: 3px;
-  height: 16px;
-  border-radius: 2px;
-  background: var(--steel-hot);
-  box-shadow: 0 0 10px var(--steel-glow);
+  letter-spacing: -0.01em;
 }
 .sheet-close {
   display: grid;
@@ -1675,52 +1062,47 @@ body.collapsed #btn-settings .gear {
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
-  transition: background var(--ease), color var(--ease), transform var(--ease-move);
+  transition: background var(--ease), color var(--ease);
 }
 .sheet-close:hover {
-  background: var(--gun-hover);
+  background: var(--hover);
   color: var(--text);
-  transform: rotate(90deg);
 }
 
 .sheet-body {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 22px 28px;
+  padding: 20px 24px 32px;
 }
 .sheet-lede {
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--dim);
-  margin-bottom: 22px;
+  margin-bottom: 24px;
 }
 
 /* ---- Quick switch ---- */
-/* Spotlight-grade: a big field to type into, results with the chosen one lit in its own colour, and
-   the keys that work it drawn as keys. It carries a faint steel bloom under it so it reads as lit
-   from within, sitting in front of the dimmed picture. */
 .palette {
   position: fixed;
   z-index: 45;
-  top: 14vh;
+  top: 16vh;
   left: 50%;
   transform: translateX(-50%);
   width: min(560px, 80vw);
-  padding: 8px;
-  border: 1px solid var(--edge-strong);
-  border-radius: 18px;
-  background: var(--sheen), var(--gun-raised);
-  box-shadow: var(--lift-high), 0 30px 120px -30px rgba(157, 178, 200, 0.28);
-  animation: palette-in 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--raised);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+  animation: palette-in 0.12s ease-out;
 }
 .palette[hidden] {
   display: none;
 }
-/* The palette is centred by its transform, so its entrance cannot borrow `pop`, which would
-   overwrite the centring for the length of the animation. */
+/* Centred by its transform, so it cannot borrow `pop`. */
 @keyframes palette-in {
   from {
-    transform: translateX(-50%) translateY(-6px) scale(0.98);
+    transform: translateX(-50%) translateY(-4px);
     opacity: 0;
   }
 }
@@ -1728,47 +1110,39 @@ body.collapsed #btn-settings .gear {
 .palette-field {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 10px 14px 12px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--edge);
+  gap: 10px;
+  height: 52px;
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--border);
   color: var(--dim-2);
-  font-size: 20px; /* the search icon's size */
+  font-size: 17px; /* the search icon's size */
   cursor: text;
-}
-.palette-field:focus-within > .ico {
-  color: var(--steel);
 }
 .palette-input {
   flex: 1;
   min-width: 0;
-  padding: 6px 0;
   border: none;
   background: transparent;
   color: var(--text);
-  font-family: var(--font-body);
-  font-size: 19px;
-  letter-spacing: -0.005em;
+  font-size: 15px;
   outline: none;
 }
 .palette-input::placeholder {
   color: var(--dim-2);
 }
 
-/* Keys, drawn as keys: a raised cap with a heavier bottom edge. */
 kbd {
   display: inline-grid;
   place-items: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
-  border: 1px solid var(--edge-strong);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.03));
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
   color: var(--dim);
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-family: var(--font-body);
+  font-size: 10.5px;
   line-height: 1;
 }
 
@@ -1776,18 +1150,18 @@ kbd {
   list-style: none;
   max-height: 46vh;
   overflow-y: auto;
-  margin: 0 0 6px;
+  padding: 6px;
 }
 .palette-list li {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: 11px;
+  gap: 10px;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
   color: var(--dim);
-  font-size: 14.5px;
+  font-size: 13.5px;
   cursor: pointer;
-  transition: background var(--ease), color var(--ease);
 }
 .palette-list li > span:nth-child(2) {
   flex: 1;
@@ -1797,215 +1171,166 @@ kbd {
   white-space: nowrap;
 }
 .palette-list li:hover:not(.on):not(.palette-empty) {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--hover);
   color: var(--text);
 }
-/* The one Enter would take, lit in its own colour — the same light as the row that is showing in
-   the sidebar. */
+/* The one Enter would take. */
 .palette-list li.on {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--brand) 26%, transparent),
-    color-mix(in srgb, var(--brand) 6%, transparent)
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 32%, transparent);
+  background: var(--selected);
   color: var(--text);
 }
 .palette-list .icon {
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  font-family: var(--font-display);
-  font-size: 13px;
+  border-radius: 5px;
+  font-size: 11px;
   font-weight: 600;
   color: #fff;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  filter: brightness(0.7);
-  transition: filter var(--ease), box-shadow var(--ease);
-}
-.palette-list li.on .icon,
-.palette-list li:hover .icon {
-  filter: none;
-}
-.palette-list li.on .icon {
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 0 18px -3px color-mix(in srgb, var(--brand) 80%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
 }
 .palette-list .go {
-  color: var(--text);
+  color: var(--dim-2);
 }
-/* Says what a match would do without a second column of type: a service already tiled is offering
-   another pane, not a switch. */
+.palette-list li.on .go {
+  color: var(--dim);
+}
+/* A service already tiled offers another pane rather than a switch. */
 .palette-list .where {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11.5px;
   color: var(--dim-2);
 }
 
 .palette-hint {
   display: flex;
   flex-wrap: wrap;
-  gap: 18px;
-  padding: 10px 12px 4px;
-  border-top: 1px solid var(--edge);
-  font-size: 11px;
+  gap: 16px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.12);
+  font-size: 11.5px;
   color: var(--dim-2);
 }
 .palette-hint span {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 .palette-hint kbd {
-  margin-right: 2px;
+  margin-right: 3px;
 }
 
 .palette-empty {
-  padding: 16px 12px;
+  padding: 0 10px;
   font-size: 13px;
   color: var(--dim-2);
 }
 
+/* ---- Settings ---- */
 .settings-section {
-  margin-bottom: 26px;
+  margin-bottom: 28px;
 }
-/* A lit tick and the name, rather than a rule under it: the card below is boundary enough. */
 .settings-section h2 {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-family: var(--font-display);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--dim);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  margin: 0 2px 10px;
-}
-.settings-section h2::before {
-  content: "";
-  width: 12px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--steel);
-  box-shadow: 0 0 6px var(--steel-glow);
+  margin: 0 2px 8px;
 }
 .section-note {
-  margin: 10px 2px 0;
-  font-size: 11px;
-  line-height: 1.55;
+  margin: 8px 2px 0;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--dim-2);
 }
 
-/* One card per section with its switches as rows inside it, divided by hairlines — rather than a
-   card per switch, which stacked into a wall of outlines. Light laid on the glass, as before. */
+/* One bordered group per section, rows divided by hairlines. */
 .settings {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--card);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   overflow: hidden;
 }
 
 .setting {
   display: flex;
   align-items: flex-start;
-  gap: 14px;
-  padding: 13px 14px;
+  gap: 16px;
+  padding: 12px 14px;
   cursor: pointer;
-  transition: background var(--ease), box-shadow var(--ease);
+  transition: background var(--ease);
 }
 .settings > .setting + .setting {
-  border-top: 1px solid var(--edge);
+  border-top: 1px solid var(--border);
 }
-/* A row standing on its own (the update row) is its own card. */
+/* A row standing on its own (the update row) is its own group. */
 .settings-section > .setting {
-  border: 1px solid var(--edge);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--card);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 .setting:hover {
-  background: rgba(255, 255, 255, 0.035);
+  background: rgba(255, 255, 255, 0.02);
 }
 .setting:has(input:disabled) {
   cursor: default;
-  opacity: 0.72;
+  opacity: 0.7;
 }
 .setting:has(input:disabled):hover {
   background: transparent;
 }
-/* A switch that means nothing on this machine is left out (renderer.js sets `hidden`), and the
-   author `display: flex` above would otherwise outrank the UA stylesheet's `[hidden]`. */
 .setting[hidden] {
   display: none;
 }
-.setting:focus-within {
-  box-shadow: inset 0 0 0 1px var(--steel-edge);
-}
 
-/* The checkbox is a switch, on the right of the row where a settings switch is expected: a sunken
-   track with a knob that travels. On, the track fills with lit steel and glows — active is lit,
-   nothing else carries colour. The knob stretches while it is pressed, the way a real one gives
-   under a thumb, and travels on the moving ease so it lands rather than snaps. */
+/* The checkbox drawn as a switch, on the right of its row. */
 .setting input[type="checkbox"] {
   appearance: none;
   order: 2;
   flex-shrink: 0;
   position: relative;
   align-self: center;
-  width: 38px;
-  height: 22px;
+  width: 32px;
+  height: 18px;
   margin-left: auto;
-  border: 1px solid var(--edge-strong);
+  border: none;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.45);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
+  background: #34363d;
   cursor: pointer;
-  transition: background var(--ease), border-color var(--ease), box-shadow var(--ease);
+  transition: background var(--ease);
 }
 .setting input[type="checkbox"]::after {
   content: "";
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 999px;
-  background: linear-gradient(180deg, #c9d1dc, #99a5b5);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
-  transition: transform var(--ease-move), width var(--ease-move), background var(--ease),
-    box-shadow var(--ease);
-}
-.setting input[type="checkbox"]:active:not(:disabled)::after {
-  width: 20px;
+  background: #d9dade;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  transition: transform var(--ease-move), background var(--ease);
 }
 .setting input[type="checkbox"]:checked {
-  background: linear-gradient(180deg, rgba(167, 189, 211, 0.8), rgba(122, 144, 168, 0.7));
-  border-color: rgba(214, 226, 239, 0.45);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 14px -3px var(--steel-glow);
+  background: var(--accent);
 }
 .setting input[type="checkbox"]:checked::after {
-  transform: translateX(16px);
+  transform: translateX(14px);
   background: #fff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
-/* Pressed while on, the stretched knob grows leftward, so its right edge stays put. */
-.setting input[type="checkbox"]:checked:active:not(:disabled)::after {
-  transform: translateX(12px);
+.setting input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
 }
 .setting input[type="checkbox"]:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-/* The size picker: the one row whose control is a choice rather than a switch. The <select> is
-   dressed as the rest of the chrome and its own arrow is replaced with one from the sprite. */
+/* The size picker: the one row whose control is a choice rather than a switch. */
 .setting-select {
   align-items: center;
 }
@@ -2016,20 +1341,20 @@ kbd {
 }
 .select-wrap select {
   appearance: none;
-  min-width: 84px;
-  padding: 5px 26px 5px 10px;
-  border: 1px solid var(--edge-strong);
+  min-width: 88px;
+  height: 28px;
+  padding: 0 26px 0 10px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: rgba(0, 0, 0, 0.38);
+  background: var(--field);
   color: var(--text);
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: border-color var(--ease), background var(--ease);
+  transition: border-color var(--ease);
 }
 .select-wrap select:hover {
-  border-color: var(--steel-edge);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 .select-wrap .ico {
   position: absolute;
@@ -2051,66 +1376,73 @@ kbd {
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
-  line-height: 1.3;
+  line-height: 1.35;
 }
 .setting-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--dim-2);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 .setting-sub.error {
-  color: var(--exit-text);
+  color: var(--danger-text);
 }
 
-/* Filter-list age and manual update, under the ad blocker toggle. */
+/* Filter-list age and manual update; the restart offer. */
 .setting-extra {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 14px 12px; /* inside the card, under the row's text */
+  gap: 10px;
+  padding: 0 14px 12px;
   margin-top: -4px;
 }
-/* The row is only shown once the engine is actually loaded (renderer.js sets `hidden`), and the
-   author `display: flex` above would otherwise outrank the UA stylesheet's `[hidden]` — leaving a
-   filter age and an Update button sitting under a blocker that is switched off. */
 .setting-extra[hidden] {
   display: none;
 }
 #filter-age,
 #restart-note {
-  font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--dim-2);
-  white-space: nowrap; /* "Updated today" must not wrap beside the button */
+  white-space: nowrap;
 }
+
+/* Small secondary button. */
 #btn-refresh-filters,
 .pill-btn {
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--dim);
-  border: 1px solid var(--edge);
-  border-radius: 999px;
-  padding: 3px 10px;
-  font-family: var(--font-display);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  height: 26px;
+  padding: 0 10px;
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  transition: color var(--ease), border-color var(--ease), background var(--ease);
+  transition: background var(--ease), border-color var(--ease);
 }
 #btn-refresh-filters:hover:not(:disabled),
 .pill-btn:hover:not(:disabled) {
-  color: var(--steel);
-  border-color: var(--steel-edge);
-  background: var(--steel-wash);
+  background: #222328;
+  border-color: rgba(255, 255, 255, 0.16);
 }
 #btn-refresh-filters:disabled,
 .pill-btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
+/* The form's submit is the primary action on its sheet. */
+#add-site-btn {
+  height: 28px;
+  padding: 0 14px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+#add-site-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
 
-/* The update row is a .setting without a checkbox: the same card, with the button where the
-   toggle would be. */
 .update-row {
   align-items: center;
   justify-content: space-between;
@@ -2125,23 +1457,27 @@ kbd {
 }
 
 /* ---- Removed services ---- */
-#sheet-removed .service.restorable {
-  padding: 11px 14px;
-  margin-bottom: 7px;
-  border: 1px solid var(--edge);
+#sheet-removed .services {
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   background: var(--card);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  transition: background var(--ease), border-color var(--ease), transform var(--ease);
+  overflow: hidden;
 }
-/* Aimed at, a removed service lights in its own colour — the same light it would have back in the
-   list. */
-#sheet-removed .service.restorable:hover {
-  background: color-mix(in srgb, var(--brand) 14%, var(--card));
-  border-color: color-mix(in srgb, var(--brand) 45%, transparent);
+#sheet-removed .services:empty {
+  display: none;
+}
+#sheet-removed .service.restorable {
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 0;
   color: var(--text);
 }
-#sheet-removed .service.restorable:hover .icon {
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.32), 0 0 16px -3px color-mix(in srgb, var(--brand) 80%, transparent);
+#sheet-removed .service.restorable + .service.restorable {
+  border-top: 1px solid var(--border);
+}
+#sheet-removed .service.restorable:hover {
+  background: var(--hover);
 }
 #sheet-removed .service .restore-plus {
   flex-shrink: 0;
@@ -2152,21 +1488,23 @@ kbd {
 #sheet-removed .service.restorable:hover .restore-plus {
   color: var(--text);
 }
-/* A site the user added can be deleted from its row (see makeForgetBtn); the button keeps its size
-   beside a long name rather than squeezing to nothing. */
 #sheet-removed .service .forget-btn {
   flex-shrink: 0;
 }
-/* A standing note at the top of a sheet — the sandbox one in Settings. Amber-free on purpose: it is
-   something to know, not an alarm, so it is the steel tick and a card like every other row. */
+#sheet-removed .service .forget-btn:hover:not(:disabled) {
+  background: rgba(214, 69, 75, 0.16);
+  border-color: rgba(214, 69, 75, 0.5);
+  color: var(--danger-text);
+}
+
+/* A standing note at the top of a sheet (the sandbox one in Settings). */
 .sheet-note {
-  margin-bottom: 22px;
-  padding: 12px 14px 12px 16px;
-  border: 1px solid var(--steel-edge);
-  border-left: 2px solid var(--steel);
+  margin-bottom: 24px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  background: var(--steel-wash);
-  font-size: 11.5px;
+  background: var(--card);
+  font-size: 12px;
   line-height: 1.55;
   color: var(--dim);
 }
@@ -2176,59 +1514,58 @@ kbd {
 .sheet-note-title {
   display: block;
   margin-bottom: 4px;
-  font-family: var(--font-display);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
 }
 .sheet-note code {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--steel-hot);
+  font-size: 11px;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
-/* Add a site, in the Removed sheet: two fields and a button in one card, styled like the selects in
-   Settings so a typed-into box reads as the same family. */
+/* Add a site, in the Removed sheet. */
 .add-site {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 13px 14px;
-  border: 1px solid var(--edge);
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--card);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 .add-site-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 .add-site-label {
-  font-family: var(--font-display);
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--dim-2);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
 }
 .add-site input {
   width: 100%;
-  padding: 7px 10px;
-  border: 1px solid var(--edge-strong);
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: rgba(0, 0, 0, 0.38);
+  background: var(--field);
   color: var(--text);
-  font-family: var(--font-body);
-  font-size: 12.5px;
-  transition: border-color var(--ease), background var(--ease);
+  font-size: 13px;
+  transition: border-color var(--ease), box-shadow var(--ease);
+}
+.add-site input::placeholder {
+  color: #5f616a;
 }
 .add-site input:hover {
-  border-color: var(--steel-edge);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 .add-site input:focus {
   outline: none;
-  border-color: var(--steel);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
 }
 .add-site-actions {
   display: flex;
@@ -2238,24 +1575,23 @@ kbd {
 .add-site-status {
   flex: 1;
   min-height: 1em;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--dim-2);
 }
 .add-site-status.error {
-  color: var(--exit-text);
+  color: var(--danger-text);
 }
 .removed-lede {
-  margin: 0 2px 10px;
+  margin: 0 2px 8px;
 }
 .removed-lede[hidden] {
   display: none;
 }
 
-/* The sidebar with every service removed (see renderServices). Not a row: plain dim text in the
-   list's place, and nothing at all in the rail, which has no room for a sentence. */
+/* The sidebar with every service removed. Nothing in the rail, which has no room for a sentence. */
 .services-empty {
-  padding: 10px 12px;
+  padding: 8px 10px;
   color: var(--dim-2);
   font-size: 12px;
   line-height: 1.5;
@@ -2267,7 +1603,7 @@ body.collapsed .services-empty {
 }
 .empty {
   color: var(--dim-2);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: center;
-  margin-top: 48px;
+  margin-top: 40px;
 }
