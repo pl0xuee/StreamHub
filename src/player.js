@@ -28,6 +28,9 @@ const PROGRESS_INTERVAL_MS = 10000;
 // How often to tell the *page*. It is in the same process tree and it reads the position out of
 // its own mirror the moment anything asks — so this is what the resume point is rounded to.
 const PAGE_TICK_MS = 1000;
+// How long the page gives itself to move on to the next episode once asked (the advance timer in
+// src/jellyfin-shell.js). Past that, a skip from the credits that went nowhere is let go of.
+const ADVANCE_TIMEOUT_MS = 20000;
 
 // What the host window is called, so it can be told apart from the app's own window — on Hyprland
 // both are class "streamhub" and belong to the same process. See undecorateHost().
@@ -78,14 +81,17 @@ function hyprctl(args) {
 // Sort mpv's end-file error into the three kinds the Jellyfin page can do something different
 // with. mpv's strings are the fixed texts of its error codes: 'loading failed' is the stream not
 // arriving (the server refused it, the network went away), the format and nothing-played ones are
-// a file mpv could not make sense of, and anything else is mpv itself.
+// a file mpv could not make sense of, and anything else is mpv itself. 'not supported' is
+// MPV_ERROR_UNSUPPORTED's own wording, and a file that is not supported is one a transcode can mend:
+// left to fall through to 'player', which the page does not retry, it lost jellyfin-web's fallback.
 function endFileErrorCode(fileError) {
   const text = String(fileError || '').toLowerCase();
   if (text.includes('loading failed') || text.includes('network')) return 'network';
   if (
     text.includes('unrecognized file format') ||
     text.includes('no audio or video data played') ||
-    text.includes('unsupported')
+    text.includes('unsupported') ||
+    text.includes('not supported')
   ) {
     return 'decode';
   }
@@ -124,6 +130,10 @@ class Player extends EventEmitter {
     // fullscreen: F11 on a grid fullscreens the grid, with the film staying in its tile, while
     // mpv's own fullscreen means the film and nothing else.
     this.ownsFullscreen = false;
+    // Whether the window was already fullscreen — the user's F11 — when mpv asked for the screen.
+    // Then mpv only took the picture to the whole of it, and giving the screen back means putting
+    // the picture back in its tile, not ending a fullscreen mpv never started.
+    this.fullscreenWasUsers = false;
     this.host = null;
     this.mpv = null;
     this.current = null; // what is playing, for the progress reports
@@ -166,6 +176,7 @@ class Player extends EventEmitter {
     // Skipped from the credits: the item counts as finished, so the position reported for it is
     // pinned to its end rather than following mpv to wherever the skip happened.
     this.finishedEarly = false;
+    this.finishedEarlyTimer = null;
   }
 
   // What the controls should offer as the next episode. Passed through to mpv for the controls
@@ -314,6 +325,10 @@ class Player extends EventEmitter {
    * fullscreen as the first film started, and again after every restart of mpv. A screen mpv never
    * took is the user's, and mpv saying it is not fullscreen only re-places the picture. `force` is
    * for the one caller that means to end the user's fullscreen as well: Escape (see wireMpv).
+   *
+   * The same holds when mpv did ask, but into a window F11 had already made fullscreen: the screen
+   * is still the user's. mpv letting go then only moves the picture back into its tile — leaving
+   * the window's fullscreen there too threw the user out of their own F11 on a second 'f'.
    */
   setFullscreen(on, { force = false } = {}) {
     if (!this.baseWindow || this.baseWindow.isDestroyed()) return;
@@ -322,8 +337,15 @@ class Player extends EventEmitter {
       this.layout();
       return;
     }
+    if (on && !owned) this.fullscreenWasUsers = this.baseWindow.isFullScreen();
+    const usersScreen = !on && !force && this.fullscreenWasUsers;
+    if (!on) this.fullscreenWasUsers = false;
     this.ownsFullscreen = on;
     if (owned !== on) this.emit('fullscreen', on);
+    if (usersScreen) {
+      this.layout();
+      return;
+    }
     // Already in the state asked for — F11 got there first, say. The window needs nothing, but the
     // picture may: in a grid it goes from its tile to the whole screen, or back.
     if (this.baseWindow.isFullScreen() === on) {
@@ -351,6 +373,7 @@ class Player extends EventEmitter {
   windowLeftFullscreen() {
     // In a window of its own, mpv's fullscreen is its own window's, and the app's window leaving
     // fullscreen says nothing about it.
+    this.fullscreenWasUsers = false;
     if (this.embedded === false) {
       this.ownsFullscreen = false;
       return;
@@ -505,7 +528,24 @@ class Player extends EventEmitter {
 
   async seekBy(seconds) {
     if (!this.mpv || !this.current) return;
+    this.unfinish();
     await this.mpv.command('seek', Number(seconds) || 0, 'relative');
+  }
+
+  // A seek to an absolute position, for the page's own seek bar and its remotes. Through here
+  // rather than straight to mpv so that it, too, says the user is still watching (see unfinish).
+  async seek(seconds) {
+    if (!this.mpv) return null;
+    if (this.current) this.unfinish();
+    return this.mpv.seek(Number(seconds) || 0);
+  }
+
+  // The film is not over after all: let the position follow mpv again. A skip from the credits
+  // pins it to the end (see playNext), and that is only true if the next item actually comes.
+  unfinish() {
+    if (this.finishedEarlyTimer) clearTimeout(this.finishedEarlyTimer);
+    this.finishedEarlyTimer = null;
+    this.finishedEarly = false;
   }
 
   static available() {
@@ -648,7 +688,8 @@ class Player extends EventEmitter {
   ) {
     // Which play this is. A second play can arrive while the first is still waiting on mpv to
     // start; whichever was asked for last is the one that goes ahead, and the earlier one stands
-    // down at its next wait rather than loading its item over the newer one.
+    // down at its next wait rather than loading its item over the newer one. A stop counts as
+    // newer too (see stop()): backing out while the film is still starting means it never starts.
     this.playGen = (this.playGen || 0) + 1;
     const gen = this.playGen;
     const host = this.ensureHost();
@@ -657,7 +698,7 @@ class Player extends EventEmitter {
     this.releaseHold();
     this.next = null;
     this.advancingUntil = 0;
-    this.finishedEarly = false;
+    this.unfinish();
 
     // Can the video go inside the app at all? Settled once, on the first play.
     //
@@ -765,7 +806,9 @@ class Player extends EventEmitter {
     await this.mpv
       .setProperty('force-media-title', title ? String(title) : '')
       .catch(() => {});
+    if (gen !== this.playGen || !this.mpv) return false;
     await this.sendNext();
+    if (gen !== this.playGen || !this.mpv) return false;
 
     // If the file will not open, put the window away again.
     //
@@ -780,11 +823,33 @@ class Player extends EventEmitter {
         transcoding: Boolean(meta && meta.playMethod === 'Transcode'),
       });
     } catch (err) {
+      // Not ours to clean up after if something newer has taken over: a later play owns current,
+      // the tracks and the window now, and a stop has already put them away.
+      if (gen !== this.playGen) return false;
       this.current = null;
       this.pendingTracks = null;
       if (this.host && !this.host.isDestroyed()) this.host.hide();
       if (err && typeof err === 'object' && !err.code) err.code = 'player';
       this.emit('error', err);
+      return false;
+    }
+
+    // Overtaken while the file was being set up — load() is half a dozen round trips before the
+    // loadfile itself. Which of two things overtook it decides what is left to do.
+    //
+    // A stop: the user backed out of a film that had not started yet. That stop's teardown has
+    // already put the window away and forgotten the item, but the loadfile went out after it, so
+    // without this mpv plays the film behind the page with nothing able to reach it — no media
+    // keys, no Escape, and the display kept awake. Stop it again, now that there is something to.
+    //
+    // A newer play: leave everything alone. Its own loadfile replaces this file, and the window,
+    // the item and the tracks are all its.
+    if (gen !== this.playGen || !this.mpv) {
+      if (this.stoppedGen === this.playGen && this.mpv) {
+        this.pendingTracks = null;
+        await this.mpv.stopPlayback();
+        if (this.host && !this.host.isDestroyed() && !this.current) this.host.hide();
+      }
       return false;
     }
 
@@ -1097,6 +1162,28 @@ class Player extends EventEmitter {
     if (completed) {
       this.finishedEarly = true;
       this.state.positionSeconds = dur;
+      // Until the next item arrives, and no longer. The page can turn the request down — it is
+      // already moving on, it has nothing queued, it has just been reloaded — and then this film
+      // simply plays on, with every report after it claiming it sits at its end: the resume point
+      // lost on the eventual stop. So once the page has had as long as it gives itself to advance,
+      // and the same item is still here, the position is mpv's again.
+      const item = this.current;
+      if (this.finishedEarlyTimer) clearTimeout(this.finishedEarlyTimer);
+      this.finishedEarlyTimer = setTimeout(() => {
+        this.finishedEarlyTimer = null;
+        if (this.current !== item || !this.finishedEarly) return;
+        this.finishedEarly = false;
+        if (this.mpv) {
+          this.mpv
+            .getProperty('time-pos')
+            .then((value) => {
+              if (typeof value === 'number' && this.current === item && !this.finishedEarly) {
+                this.state.positionSeconds = value;
+              }
+            })
+            .catch(() => {});
+        }
+      }, ADVANCE_TIMEOUT_MS);
     }
     this.holdOpen();
     this.emit('next', this.current, completed);
@@ -1140,7 +1227,13 @@ class Player extends EventEmitter {
   // a fresh one. teardown() goes first, while what was playing and why it ended are still here to
   // report; the old process is cut loose before it exits, so its 'exit' cannot reach a newer mpv
   // that a quick next play may already have started.
+  //
+  // A stop also stands down any play still on its way in (see play()), which is what playGen and
+  // stoppedGen are for: the play compares the two to tell "the user stopped me" from "a newer play
+  // replaced me", because only the first leaves it anything to undo.
   async stop() {
+    this.playGen = (this.playGen || 0) + 1;
+    this.stoppedGen = this.playGen;
     if (this.mpv && this.embedded === false && Date.now() >= this.holdUntil) {
       this.releaseHold();
       const mpv = this.mpv;
@@ -1166,6 +1259,9 @@ class Player extends EventEmitter {
 
   teardown() {
     this.stopProgress();
+    // The pin on a skipped film's position goes with the film; nothing is left to un-pin.
+    if (this.finishedEarlyTimer) clearTimeout(this.finishedEarlyTimer);
+    this.finishedEarlyTimer = null;
     const showing = Boolean(this.host && !this.host.isDestroyed() && this.host.isVisible());
     if (showing) this.host.hide();
     const was = this.current;
@@ -1174,11 +1270,16 @@ class Player extends EventEmitter {
     // (a sheet is open, another service is showing), and the next item has to respect them too.
     this.autoPaused = false;
     // If mpv put the app window into fullscreen, release it when playback ends so the chrome
-    // returns and the next film does not inherit a stale ownsFullscreen flag.
+    // returns and the next film does not inherit a stale ownsFullscreen flag. Only the flag, though,
+    // when the window was fullscreen before mpv asked: that fullscreen is the user's F11, and it
+    // outlasts the film just as it outlasts mpv's own 'f' (see setFullscreen).
     if (this.ownsFullscreen) {
+      const usersScreen = this.fullscreenWasUsers;
       this.ownsFullscreen = false;
+      this.fullscreenWasUsers = false;
       this.emit('fullscreen', false);
       if (
+        !usersScreen &&
         this.embedded &&
         this.baseWindow &&
         !this.baseWindow.isDestroyed() &&
@@ -1207,6 +1308,9 @@ class Player extends EventEmitter {
   // answers by dying outright with "BadWindow". That is the whole of why turning mpv playback off
   // and back on left Jellyfin unable to play anything until the app was restarted.
   async destroy() {
+    // Anything still starting stands down, as for stop().
+    this.playGen = (this.playGen || 0) + 1;
+    this.stoppedGen = this.playGen;
     this.releaseHold();
     this.next = null;
     // Say playback has ended now, while what was playing and how far it got are still here to be
@@ -1233,6 +1337,7 @@ class Player extends EventEmitter {
     this.pendingTracks = null;
     this.autoPaused = false;
     this.ownsFullscreen = false;
+    this.fullscreenWasUsers = false;
   }
 }
 

@@ -1,9 +1,15 @@
 name: CI
 
 # The cheap check, on every push to main and every pull request: syntax-check every source file and
-# the scripts the app injects into pages (build/check-shell.js). It needs nothing installed — the
-# check uses only Node's builtins and package.json — so there is no `npm ci` here, and with it no
+# the scripts the app injects into pages (build/check-shell.js). It needs nothing from npm — the
+# check uses only Node's builtins and package.json — so there is no `npm ci` in it, and with it no
 # castLabs Electron download on every run. The release build (release.yml) is the full one.
+#
+# That is also why the cheap check alone proves nothing about a dependency bump: it never resolves
+# one. So a change to package.json or the lockfile — every Dependabot npm PR, and a hand bump —
+# also gets the `dependencies` job below, which installs the lockfile, loads each runtime
+# dependency the way main.js does, and packs the app. Otherwise the first thing to run a new
+# version would be the tag build, or a user's machine after the updater has shipped it.
 #
 # Actions are pinned to full commit SHAs with the release in a comment, as in release.yml, and
 # Dependabot (.github/dependabot.yml) keeps both files' pins current.
@@ -28,5 +34,63 @@ jobs:
         with:
           node-version: 24
 
+      # luajit so the check also parses src/mpv-osc.lua, which it otherwise only warns about.
+      - name: Install luajit
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq luajit
+
       - name: Syntax check
         run: npm run check
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes; keep the token out of .git/config
+
+      # Skipped (and so passing) unless the change touches the dependencies. A job-level `if` cannot
+      # see the changed files, and a workflow-level `paths:` filter would hold back the cheap check
+      # too, so the job decides for itself. A push to main compares with the commit before it.
+      - name: Did the dependencies change?
+        id: deps
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE" "$HEAD" 2>/dev/null || true
+          if git diff --quiet "$BASE" "$HEAD" -- package.json package-lock.json 2>/dev/null; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            # Changed, or the comparison could not be made (a new branch, a force-push): either way,
+            # run it rather than pass something untested.
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.deps.outputs.changed == 'true'
+        with:
+          node-version: 24
+
+      - name: Install dependencies (also downloads the castLabs Electron + Widevine binary)
+        if: steps.deps.outputs.changed == 'true'
+        run: npm ci # exactly the lockfile, as the release build does
+
+      # Under plain Node, not Electron: each of these is required at the top of a main-process
+      # module, so one that no longer loads (a removed entry point, a new Node floor, an ESM-only
+      # release) would stop the app at startup. electron-updater reads `app` from electron when
+      # first used rather than when required, so it loads here too.
+      - name: Load each runtime dependency
+        if: steps.deps.outputs.changed == 'true'
+        run: |
+          node -e '
+            for (const m of ["electron-updater", "@ghostery/adblocker-electron", "@httptoolkit/dbus-native", "tldts-experimental"]) {
+              require(m);
+              console.log("PASS  " + m + " loads");
+            }
+          '
+
+      # Packs the app exactly as the release does, minus the AppImage step: proves electron-builder
+      # still accepts the `build` config and runs build/afterPack.js against what npm installed.
+      - name: Pack the app
+        if: steps.deps.outputs.changed == 'true'
+        run: npx electron-builder --linux dir --publish never

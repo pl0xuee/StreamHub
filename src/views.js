@@ -64,6 +64,15 @@ function alignClientHints(ses) {
 
     for (const name of Object.keys(headers)) {
       switch (name.toLowerCase()) {
+        // The session's UA (ses.setUserAgent in ensureView) does not reach every webContents on
+        // it: a popup a service opens is a new webContents that starts out with Electron's own
+        // "… streamhub/x Electron/y" string, and sent it right next to the Sec-CH-UA below
+        // claiming Google Chrome — the very contradiction this function exists to remove. The
+        // wire is put right here for every request; the JS-visible half is the app-wide
+        // userAgentFallback main.js sets (see guardPopup).
+        case 'user-agent':
+          headers[name] = CHROME_UA;
+          break;
         case 'sec-ch-ua':
           headers[name] = CHROME_BRANDS;
           break;
@@ -140,11 +149,76 @@ function isSignInUrl(url) {
 // tell which site was asking for what, all while carrying the service's cookies. Those go to the
 // browser instead. A tab that turns out to be a sign-in page stays in the app, since some sign-in
 // flows open theirs without features too.
+//
+// "No features" means none that shape a window. noopener and noreferrer only cut the new page off
+// from this one — window.open(url, '_blank', 'noopener,noreferrer') is how sites open an outside
+// link on purpose, and a page that cannot reach its opener is no sign-in flow — so they do not
+// count. And a Shift+click arrives as a 'new-window' with no features at all: an ordinary link the
+// user wants elsewhere, the same as the tab case. Anything else (a width, 'popup', …) is a window
+// the page means to talk to, and stays a child window.
+const DETACH_ONLY_FEATURES = new Set(['noopener', 'noreferrer']);
+
 function opensOutside({ url, disposition, features }) {
-  if (disposition !== 'foreground-tab' && disposition !== 'background-tab') return false;
-  if (features) return false;
+  if (disposition !== 'foreground-tab' && disposition !== 'background-tab' && disposition !== 'new-window') {
+    return false;
+  }
+  const shaping = String(features || '')
+    .split(/[\s,]+/)
+    .map((token) => token.split('=')[0].trim().toLowerCase())
+    .filter((name) => name && !DETACH_ONLY_FEATURES.has(name));
+  if (shaping.length) return false;
   if (!isWebUrl(url)) return false;
   return !isSignInUrl(url);
+}
+
+// A click or a keypress in a webContents, remembered so that a window.open can be checked against
+// it (see allowOpen). Electron's window-open handler sits in front of Chromium's popup blocker —
+// whatever the handler allows is opened, gesture or not — so without this any page, or any ad
+// iframe inside one, could open the user's browser in a loop, or cover the app in signed-in child
+// windows, without anyone touching anything.
+const GESTURE_EVENTS = new Set(['mouseDown', 'mouseUp', 'keyDown', 'rawKeyDown', 'gestureTap']);
+
+function trackGestures(wc) {
+  wc.__lastGestureAt = 0;
+  wc.on('input-event', (_e, input) => {
+    if (input && GESTURE_EVENTS.has(input.type)) wc.__lastGestureAt = Date.now();
+  });
+}
+
+// How long a gesture licenses a window.open — Chromium's own transient user activation lasts
+// this long, so a sign-in button that awaits a fetch before it opens its popup still works.
+const GESTURE_WINDOW_MS = 5000;
+
+// Whether a window.open from `wc` may go ahead, and if so, spend the gesture that allowed it: one
+// click opens at most one window, in the app or outside it, exactly as Chromium's blocker would
+// have it. The right-click menu's "Open link in browser" does not come through here — the click on
+// the menu is its own gesture.
+function allowOpen(wc) {
+  if (!wc || Date.now() - (wc.__lastGestureAt || 0) >= GESTURE_WINDOW_MS) return false;
+  wc.__lastGestureAt = 0;
+  return true;
+}
+
+// The window options for a popup a service (or one of its popups) is allowed to open. One place,
+// so a popup three deep is the same browser as the view it started from: the service's session,
+// the identity preload — in its iframes too — so navigator.userAgentData says Google Chrome, as
+// its headers do, and the Dolby correction holds; no menu bar; and parented to the app's window
+// rather than to the popup that asked, since a child closes with its parent and a flow that hands
+// over to a second popup often closes the first.
+function popupWindowOptions(partition, parent, zoom) {
+  return {
+    autoHideMenuBar: true,
+    parent,
+    webPreferences: {
+      partition,
+      preload: path.join(__dirname, 'service-preload.js'),
+      nodeIntegrationInSubFrames: true,
+      additionalArguments: [identityArg(), scrollbarArg()],
+      contextIsolation: true,
+      nodeIntegration: false,
+      zoomFactor: zoom,
+    },
+  };
 }
 
 // A right-click menu for a service view or one of its popups.
@@ -305,33 +379,40 @@ const DENIED_PERMISSIONS = new Set([
   'fileSystem',
 ]);
 
-// A popup window a service opened — a sign-in flow, usually. It shares the service's session, so the
-// permission policy above already covers it; this adds the navigation rules a view gets in
-// ensureView, and hands its own popups the same treatment, however deep the chain goes.
 // Two renderer crashes in one view closer together than this, and the second is not reloaded on its
 // own — see the render-process-gone handler in ensureView.
 const CRASH_REPEAT_MS = 60 * 1000;
 
-function guardPopup(win) {
+// A popup window a service opened — a sign-in flow, usually. It shares the service's session, so the
+// permission policy above already covers it; this adds the navigation rules a view gets in
+// ensureView, and hands its own popups the same treatment, however deep the chain goes.
+// `partition` and `zoom` are the opening view's, carried down the chain so every popup in it is
+// built the same way (see popupWindowOptions).
+function guardPopup(win, partition, zoom) {
   if (!win || win.isDestroyed()) return;
   const wc = win.webContents;
+  // A popup is a webContents of its own, and takes neither the session's UA nor one set on it
+  // here: setUserAgent only reaches navigations the main process starts (loadURL), and every
+  // document a popup ever shows arrives by the page's own navigation. Its wire UA is put right by
+  // alignClientHints; its navigator.userAgent is the app-wide userAgentFallback (main.js).
+  trackGestures(wc);
   wc.on('will-frame-navigate', (details) => {
     if (!isNavigable(details.url)) details.preventDefault();
   });
   // Ordinary links out of a popup go to the browser too, for the same reasons as from a view (see
-  // opensOutside). A sign-in popup that opens another keeps it a child window — of the app's
-  // window rather than of this popup, since a child closes with its parent and a flow that hands
-  // over to a second popup often closes the first.
+  // opensOutside). A sign-in popup that opens another keeps it a child window, built exactly as
+  // the first one was.
   wc.setWindowOpenHandler((details) => {
     if (!isNavigable(details.url)) return { action: 'deny' };
+    if (!allowOpen(wc)) return { action: 'deny' };
     if (opensOutside(details)) {
       shell.openExternal(details.url).catch(() => {});
       return { action: 'deny' };
     }
     const parent = (win.getParentWindow && win.getParentWindow()) || win;
-    return { action: 'allow', overrideBrowserWindowOptions: { parent } };
+    return { action: 'allow', overrideBrowserWindowOptions: popupWindowOptions(partition, parent, zoom) };
   });
-  wc.on('did-create-window', (child) => guardPopup(child));
+  wc.on('did-create-window', (child) => guardPopup(child, partition, zoom));
   attachContextMenu(wc, win);
 }
 
@@ -365,6 +446,12 @@ const ENHANCE_WORLD_ID = 1001;
 // A thin dark gutter between grid panes, so tiled services read as separate rather than
 // bleeding into one another. The window's background colour shows through it.
 const GRID_GAP = 6;
+
+// The attribute the scroll listener stamps on whatever is scrolling. A page can see it, as it
+// can see the style rules; the name is plain so that it says nothing about which app put it there.
+// SCROLLBAR_JS spells it out rather than interpolating it, so build/check-shell.js can still
+// parse that script as written; keep the two the same.
+const SCROLLING_ATTR = 'data-sb-awake';
 
 // The sites draw Chromium's default scrollbar: a wide pale stripe (arrows and all) down the edge
 // of every pane, and the one piece of furniture in the window that never matched the app. This is
@@ -401,7 +488,7 @@ const SCROLLBAR_RULES = [
     background-clip: padding-box !important;
     border-radius: 4px !important;
   }`,
-  `[data-streamhub-scrolling]::-webkit-scrollbar-thumb {
+  `[${SCROLLING_ATTR}]::-webkit-scrollbar-thumb {
     background: rgba(143, 163, 184, 0.3) !important;
     background-clip: padding-box !important;
   }`,
@@ -415,6 +502,13 @@ const SCROLLBAR_RULES = [
   }`,
 ];
 
+// The script form, for the two views whose preload is not service-preload.js: our own setup page,
+// and the Jellyfin page, whose preload is the native-player bridge (see ensureView). Every other
+// service view does this from inside its preload instead — in the isolated world, which shares
+// the page's DOM but none of its globals — because anything this leaves in the page's own world
+// is readable by every script on it. That is how window.__streamhubScrollbars once sat in every
+// frame of every service for any reCAPTCHA or anti-adblock script to find. Here, on pages that are
+// ours or the user's own server's, the in-page flag is what makes a repeat injection harmless.
 const SCROLLBAR_JS = `(() => {
   if (window.__streamhubScrollbars) return;
   const root = document.head || document.documentElement;
@@ -437,13 +531,23 @@ const SCROLLBAR_JS = `(() => {
     // living (an infinite feed) that is a style recalc per frame, bought for nothing, since the
     // attribute already says what it is about to say. The timer is still restarted every event:
     // that is what keeps the thumb awake while the motion continues.
-    if (!el.hasAttribute('data-streamhub-scrolling')) {
-      el.setAttribute('data-streamhub-scrolling', '');
+    if (!el.hasAttribute('data-sb-awake')) {
+      el.setAttribute('data-sb-awake', '');
     }
     clearTimeout(stamps.get(el));
-    stamps.set(el, setTimeout(() => el.removeAttribute('data-streamhub-scrolling'), 1000));
+    stamps.set(el, setTimeout(() => el.removeAttribute('data-sb-awake'), 1000));
   }, { capture: true, passive: true });
 })()`;
+
+// The same rules, handed to service-preload.js — which cannot require this file (see the note at
+// the top of it) — the way the identity is. Whitespace is folded so each rule is one line on the
+// renderer's command line.
+function scrollbarArg() {
+  return `--streamhub-scrollbars=${JSON.stringify({
+    attr: SCROLLING_ATTR,
+    rules: SCROLLBAR_RULES.map((rule) => rule.replace(/\s+/g, ' ')),
+  })}`;
+}
 
 // How many service views are kept alive while off screen.
 //
@@ -551,6 +655,10 @@ class ViewManager {
     this.sidebarWidth = sidebarWidth;
     this.views = new Map(); // viewKey -> WebContentsView
     this.active = null; // primary pane, for single-target controls (media keys, back)
+    // The pane last clicked or typed into, which Reload and Back act on. In single mode that is
+    // just the active view; in a grid `active` is always the first pane, so without this Back
+    // pressed while browsing pane 3 took pane 1 back. Media keys stay on `active`. See controlView.
+    this.controlTarget = null;
     this.visible = new Set(); // every view currently shown — one in single mode, up to four in a grid
     this.grid = []; // ordered views when tiling more than one; empty in single mode
     this.gridLayout = 'auto'; // how those panes are arranged — see GRID_LAYOUTS
@@ -577,6 +685,11 @@ class ViewManager {
     this.onCommandPalette = () => {}; // Ctrl+K pressed inside a service view; main.js opens ours
     this.onVisibleChange = () => {}; // the set of views on screen changed; main.js places mpv
     this.onIcons = () => {}; // a service's page listed its icons; main.js keeps its logo
+    // A view's document went away — a new page committed in its main frame, or its renderer died.
+    // main.js stops mpv when that view is the Jellyfin page a film belongs to: the page that comes
+    // back starts knowing nothing of it, and would leave it playing with no owner and no stop
+    // reported to the server. In-page (history API) navigations do not count — the document stays.
+    this.onDocumentGone = () => {};
     // A hidden view main.js still needs, whatever the trim below thinks of it: the Jellyfin page
     // behind a paused mpv film, which is what that film reports its progress through.
     this.keepAlive = () => false;
@@ -732,18 +845,28 @@ class ViewManager {
         // only: the setup and Jellyfin preloads bridge things to their page, and an iframe in it
         // has no business getting that bridge as well.
         nodeIntegrationInSubFrames: !setup && !nativePlayer,
+        // The scrollbar styling rides in on the service preload (see SCROLLBAR_JS for why); the
+        // other two preloads do not read it, and their pages get the script form instead.
         additionalArguments: nativePlayer
           ? [identityArg(), jellyfinArg(service.url)]
-          : [identityArg()],
+          : [identityArg(), scrollbarArg()],
         zoomFactor: this.zoom,
       },
     });
 
     const wc = view.webContents;
+    // Per view as well as per session: a webContents does not reliably take the session's UA, and
+    // a popup's never does (see guardPopup).
     wc.setUserAgent(CHROME_UA);
+    trackGestures(wc);
+    // The pane in use, for Reload and Back (see controlTarget).
+    wc.on('focus', () => {
+      this.controlTarget = view;
+    });
     // Zoom is per origin in Chromium, so a page that arrives at a new host arrives at 1x unless
     // it is told again. Every navigation, and the first load with it.
     wc.on('did-navigate', (_e, url) => {
+      this.onDocumentGone(view);
       this.applyZoom(view);
       // A new document has none of the old one's players. Their counts go with it, in case one
       // was torn down without a "stopped" to say so — a count left behind would hold the screen
@@ -812,29 +935,20 @@ class ViewManager {
     // Ordinary target=_blank links are the exception: they go to the user's browser (see
     // opensOutside). The child is parented to the app's window, so it closes with it rather than
     // being left behind as a stray window still signed in to the service.
+    //
+    // Only on the back of a click or a keypress in this view, and one window per gesture: see
+    // allowOpen, and the popup blocker this handler otherwise bypasses.
     wc.setWindowOpenHandler((details) => {
       const { url } = details;
       if (!isNavigable(url)) return { action: 'deny' };
+      if (!allowOpen(wc)) return { action: 'deny' };
       if (opensOutside(details)) {
         shell.openExternal(url).catch(() => {});
         return { action: 'deny' };
       }
       return {
         action: 'allow',
-        overrideBrowserWindowOptions: {
-          autoHideMenuBar: true,
-          parent: this.win,
-          webPreferences: {
-            partition,
-            preload: path.join(__dirname, 'service-preload.js'),
-            // So the identity patch reaches the popup's iframes too — see the view's own below.
-            nodeIntegrationInSubFrames: true,
-            additionalArguments: [identityArg()],
-            contextIsolation: true,
-            nodeIntegration: false,
-            zoomFactor: this.zoom,
-          },
-        },
+        overrideBrowserWindowOptions: popupWindowOptions(partition, this.win, this.zoom),
       };
     });
 
@@ -843,7 +957,7 @@ class ViewManager {
     // The popup gets the same rules as the view that opened it. Its own window.open and its own
     // navigations are otherwise unguarded — a sign-in popup that opens another, or follows a link
     // to a custom scheme, would reach the OS handler the view itself is kept away from.
-    wc.on('did-create-window', (child) => guardPopup(child));
+    wc.on('did-create-window', (child) => guardPopup(child, partition, this.zoom));
 
     // Drop navigations to non-web schemes, in any frame, before Chromium can punt them
     // to the OS external-protocol handler. See ALLOWED_PROTOCOLS above.
@@ -861,10 +975,17 @@ class ViewManager {
     //     spin a process up for ever), but it is not left blank either: the pane shows a page
     //     saying what happened, with a Reload button that goes back to where it was.
     // Each crash is written to the crash log by crashlog.js; nothing here needs to.
+    //
+    // 'killed' is handled like any other crash. On desktop Linux a renderer that died of SIGKILL is
+    // reported as 'killed', not 'oom' — and SIGKILL is what the kernel's OOM killer sends, and
+    // earlyoom and systemd-oomd after it, so that is the usual way a memory-heavy streaming page
+    // dies here. A view we tear down ourselves cannot come back through this: the timer below
+    // checks it is still the view filed under its key, and a destroyed one is not.
     let crashedAt = 0;
     wc.on('render-process-gone', (_e, details) => {
       this.onMediaChange(view, null);
-      if (!details || details.reason === 'clean-exit' || details.reason === 'killed') return;
+      if (!details || details.reason === 'clean-exit') return;
+      this.onDocumentGone(view);
       const now = Date.now();
       const again = now - crashedAt < CRASH_REPEAT_MS;
       crashedAt = now;
@@ -958,9 +1079,15 @@ class ViewManager {
     // survives the site's own in-page navigations, which is what YouTube does between videos. The
     // scrollbar styling rides along for the same reason — a new document draws its own — and goes
     // into every frame already present, not just the top one.
+    //
+    // Only for the setup and Jellyfin views: a service view's own preload draws them, in every
+    // frame, without leaving anything in the page's world (see SCROLLBAR_JS).
+    const scriptedScrollbars = setup || nativePlayer;
     wc.on('dom-ready', () => {
-      for (const frame of wc.mainFrame.framesInSubtree) {
-        frame.executeJavaScript(SCROLLBAR_JS).catch(() => {});
+      if (scriptedScrollbars) {
+        for (const frame of wc.mainFrame.framesInSubtree) {
+          frame.executeJavaScript(SCROLLBAR_JS).catch(() => {});
+        }
       }
       this.applyEnhancements(view);
     });
@@ -968,10 +1095,12 @@ class ViewManager {
     // Chat panels and their kind are iframes that arrive after dom-ready and navigate on their
     // own, each new document drawing the stock scrollbar again. Every finished frame load gets the
     // treatment; the in-page flag makes the overlap with dom-ready harmless.
-    wc.on('did-frame-finish-load', (event, isMainFrame, frameProcessId, frameRoutingId) => {
-      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-      if (frame) frame.executeJavaScript(SCROLLBAR_JS).catch(() => {});
-    });
+    if (scriptedScrollbars) {
+      wc.on('did-frame-finish-load', (event, isMainFrame, frameProcessId, frameRoutingId) => {
+        const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+        if (frame) frame.executeJavaScript(SCROLLBAR_JS).catch(() => {});
+      });
+    }
 
     view.setVisible(false);
     this.win.contentView.addChildView(view);
@@ -1054,6 +1183,7 @@ class ViewManager {
       }
     }
     this.visible = next;
+    if (this.controlTarget && !next.has(this.controlTarget)) this.controlTarget = null;
     // An extra pane's view exists only to fill a grid tile, so once it is off screen — the tile
     // was closed, or the grid was left entirely — nothing can ever bring it back, and it would
     // otherwise sit there invisibly holding a stream open. Free it. A service's single-mode view
@@ -1218,6 +1348,7 @@ class ViewManager {
     const view = this.views.get(key);
     if (!view) return;
     if (this.active === view) this.active = null;
+    if (this.controlTarget === view) this.controlTarget = null;
     if (this.fullscreenView === view) this.dropFullscreen();
     this.visible.delete(view);
     this.grid = this.grid.filter((v) => v !== view);
@@ -1426,8 +1557,6 @@ class ViewManager {
     ).catch(() => {});
   }
 
-  // Reload a view — or, if it is standing on the offline page, go back to the address that failed:
-  // reloading that page would only show it again.
   // Which service and pane a webContents belongs to, for the crash log (crashlog.js). Anything
   // else (a sign-in popup, DevTools) is named by its kind.
   describe(wc) {
@@ -1437,6 +1566,8 @@ class ViewManager {
     return wc && wc.getType ? wc.getType() : null;
   }
 
+  // Reload a view — or, if it is standing on the offline page, go back to the address that failed:
+  // reloading that page would only show it again.
   reloadView(view) {
     const wc = view && view.webContents;
     if (!wc || wc.isDestroyed()) return;
@@ -1444,8 +1575,15 @@ class ViewManager {
     else wc.reload();
   }
 
+  // The pane Reload and Back are for: the one last clicked or typed into, while it is still on
+  // screen, or else the active one.
+  controlView() {
+    const target = this.controlTarget;
+    return target && this.visible.has(target) ? target : this.active;
+  }
+
   reloadActive() {
-    this.reloadView(this.active);
+    this.reloadView(this.controlView());
   }
 
   // Reload a service's live views — used when its ad-blocking setting changes, which applies to
@@ -1471,7 +1609,8 @@ class ViewManager {
   }
 
   goBack() {
-    const wc = this.getActiveWebContents();
+    const view = this.controlView();
+    const wc = view ? view.webContents : null;
     if (!wc || wc.isDestroyed()) return;
     if (wc.navigationHistory && wc.navigationHistory.canGoBack()) {
       wc.navigationHistory.goBack();

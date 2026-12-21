@@ -2,9 +2,12 @@
 # workflows (Dependabot updates the SHA and the "# vX.Y.Z" comment beside it together) and the npm
 # dependencies.
 #
-# Two things it cannot do, and that still need bumping by hand, together:
-#   * the castLabs Electron devDependency, which is a git URL
-#     (github.com/castlabs/electron-releases#vNN.N.N+wvcus) rather than a registry version;
+# Two things that still need bumping by hand, together:
+#   * the castLabs Electron devDependency, a git URL
+#     (github.com/castlabs/electron-releases#vNN.N.N+wvcus). Dependabot can move a git dependency
+#     pinned to a version-like tag, so it is told not to (the ignore below): a PR moving the tag
+#     alone would leave the next line behind, and could carry a new Electron major in looking like
+#     a routine weekly bump;
 #   * `build.electronVersion` in package.json, which has to name the same version. (The Chrome
 #     version the app presents to sites needs nothing: src/services.js reads it from the running
 #     Electron.)
@@ -19,3 +22,5 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: electron # by hand, with build.electronVersion — see the top

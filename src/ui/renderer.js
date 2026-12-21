@@ -571,7 +571,13 @@ function openServiceMenu(svc, x, y, opener = null) {
   // Only a self-hosted service has an address the user chose, and so one they can change. Which
   // server it is currently on is worth saying here — it is nowhere else in the UI.
   menuServerEl.hidden = !svc.selfHosted;
-  menuServerEl.title = svc.url ? `Currently ${svc.url}` : '';
+  // The setup page shows in the service's own view, so in a full grid a service with no pane has
+  // nowhere to show it — and changing the server clears the address first. Say so rather than wipe
+  // it for a question that would appear nowhere.
+  const noRoom = state.gridMode && state.gridFull && !panesFor(svc.id).length;
+  menuServerEl.disabled = noRoom;
+  if (noRoom) menuServerEl.title = 'Close a pane first — the grid is full';
+  else menuServerEl.title = svc.url ? `Currently ${svc.url}` : '';
 
   // Grid mode only, on a service that holds a pane. Its last pane is the grid's last pane when
   // nothing else is tiled, and that one stays — the same rule the badges and tiles follow.
@@ -631,6 +637,8 @@ menuServerEl.addEventListener('click', () => {
   // service's own view, so asking to change the server from somewhere else would otherwise put
   // the question where it cannot be seen.
   if (!id) return;
+  // Disabled in the menu already; checked again here in case the grid filled since it opened.
+  if (state.gridMode && state.gridFull && !panesFor(id).length) return;
   window.shell.changeServer(id);
   if (!state.gridMode) window.shell.switchService(id);
   // In a grid the question only shows if the service has a pane to show it in.
@@ -761,6 +769,16 @@ function renderServices() {
   const focusIndex = row ? Array.from(listEl.children).indexOf(row) : -1;
   listEl.innerHTML = '';
   for (const svc of state.services) listEl.appendChild(makeServiceEl(svc));
+  // Every service removed: an empty sidebar gives no hint that anything can be put back, or added.
+  // Says where to go rather than being a control itself — it is not a service, and has no data-id
+  // for the drag, focus and shield code that walks these rows to trip over.
+  if (!state.services.length) {
+    const empty = document.createElement('li');
+    empty.className = 'services-empty';
+    empty.setAttribute('role', 'note');
+    empty.textContent = 'No services. Open Removed below to restore one, or to add a site of your own.';
+    listEl.appendChild(empty);
+  }
   if (focusId) {
     const rows = Array.from(listEl.children);
     const again = rows.find((c) => c.dataset.id === focusId);
@@ -998,10 +1016,24 @@ const sheetEls = {
 };
 
 let sheetOpener = null; // what had focus when a sheet opened, to hand it back on close
+// Whether that focus was the keyboard's. A click focuses the button too, but handing focus back to
+// it after a keyed close (Escape, Enter in the add-a-site form) would draw it as :focus-visible —
+// the last input was a key — and keyboardInSidebar() would then hold the auto-hide sidebar out
+// over the page until the next click. Only someone who reached the button by keyboard wants it back.
+let sheetOpenerKeyboard = false;
 
 function openSheet(name) {
   if (!sheetEls[name]) return;
-  if (!openSheetName) sheetOpener = document.activeElement;
+  if (!openSheetName) {
+    sheetOpener = document.activeElement;
+    sheetOpenerKeyboard = Boolean(
+      sheetOpener && sheetOpener.matches && sheetOpener.matches(':focus-visible'),
+    );
+  }
+  // A sheet arriving fresh starts at its top, and with nothing left over from last time: an old
+  // "already in the sidebar" under the add-a-site form reads as if the last action had just failed.
+  const fresh = openSheetName !== name;
+  if (fresh && name === 'removed') setAddSiteStatus('', false);
   if (!menuEl.hidden) closeServiceMenu();
   if (paletteOpen) {
     paletteOpen = false;
@@ -1015,6 +1047,8 @@ function openSheet(name) {
   // The sheet is over the page, so the pointer is nowhere near the sidebar — without this the
   // sidebar would stow out from under the panel that was opened from it.
   holdPeek();
+  // Only once it is displayed — a hidden element has no scroll position to set.
+  if (fresh) sheetEls[name].querySelector('.sheet-body')?.scrollTo(0, 0);
   sheetEls[name].focus();
 }
 
@@ -1026,14 +1060,23 @@ function closeSheet() {
   syncChromeRegion();
   releasePeek();
   const opener = sheetOpener;
+  const openerKeyboard = sheetOpenerKeyboard;
   sheetOpener = null;
+  sheetOpenerKeyboard = false;
   // Back to the sidebar control that opened it, if one did. Raised from the app menu or with
   // Ctrl+, from inside a service, nothing here had the keyboard — main.js handed it to the chrome
   // just to open the sheet — and "back" to <body> would leave Space and the arrows going nowhere,
   // in a chrome view that may be down to the edge strip. That keyboard belongs to the page, as it
   // does when the quick switch closes. (An opener that was the quick switch's input is the same
   // case: that input is hidden now.)
-  if (opener && opener !== document.body && opener.isConnected && sidebarEl.contains(opener)) {
+  // A mouse-opened sheet gives the keyboard to the page as well (see sheetOpenerKeyboard).
+  if (
+    openerKeyboard &&
+    opener &&
+    opener !== document.body &&
+    opener.isConnected &&
+    sidebarEl.contains(opener)
+  ) {
     opener.focus({ preventScroll: true });
   } else if (!paletteOpen && window.shell.focusPage) {
     window.shell.focusPage();
@@ -1241,8 +1284,13 @@ function ageText(ms) {
   return `${days} days old`;
 }
 
+// Set while a toggle or refresh is waiting on main. A state broadcast in that wait (a logo learned,
+// a reorder) would otherwise render the old state over it — the switch flipping back off under
+// "Loading filter lists…" as if it had refused — the same guard updateBusy gives the update button.
+let adblockBusy = false;
+
 function renderAdblock(ab) {
-  if (!ab) return;
+  if (!ab || adblockBusy) return;
   adblockEl.checked = ab.enabled;
   if (ab.error) setAdblockSub(`Filter list unavailable — ${ab.error}`, true);
   else if (ab.enabled) renderAdblockCount(ab.blocked);
@@ -1323,6 +1371,60 @@ addSiteFormEl.addEventListener('submit', async (e) => {
 const removedListEl = document.getElementById('removed-list');
 const removedEmptyEl = document.getElementById('removed-empty');
 
+// A site of the user's own can be deleted from here for good, not just left removed: the undo for
+// add-a-site, so a mistyped address does not sit in this list for ever, refusing to be added again.
+// It takes the site's sign-in with it and cannot be undone, so it is asked twice — the first press
+// only arms the button and says what the second will do. Kept out here, by id, because the list is
+// rebuilt on every broadcast and an armed button must not quietly disarm under the pointer.
+const FORGET_ARM_MS = 4000;
+let forgetArmed = null; // { id, until }
+
+function forgetArmedFor(id) {
+  return Boolean(forgetArmed && forgetArmed.id === id && Date.now() < forgetArmed.until);
+}
+
+function makeForgetBtn(svc) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'pill-btn forget-btn';
+  const paint = () => {
+    const armed = forgetArmedFor(svc.id);
+    btn.textContent = armed ? 'Confirm' : 'Delete';
+    btn.title = armed
+      ? `Press again to delete ${svc.name} and its sign-in for good`
+      : `Delete ${svc.name} for good. Its sign-in is deleted too.`;
+    btn.setAttribute('aria-label', btn.title);
+  };
+  paint();
+  btn.addEventListener('click', async (e) => {
+    // The row behind it is the restore button; this press is not that one.
+    e.stopPropagation();
+    if (!forgetArmedFor(svc.id)) {
+      forgetArmed = { id: svc.id, until: Date.now() + FORGET_ARM_MS };
+      paint();
+      // Disarms itself if the second press never comes.
+      setTimeout(() => {
+        if (btn.isConnected) paint();
+      }, FORGET_ARM_MS + 50);
+      return;
+    }
+    forgetArmed = null;
+    btn.disabled = true;
+    let ok = false;
+    try {
+      ok = await window.shell.forgetService(svc.id);
+    } catch {
+      ok = false;
+    }
+    // Gone, the broadcast that follows has already taken the row away. Refused, the row stays.
+    if (!ok && btn.isConnected) {
+      btn.disabled = false;
+      paint();
+    }
+  });
+  return btn;
+}
+
 function renderRemoved(removed) {
   // Rebuilt on every broadcast, open or not — so a keyboard on one of these rows would be dropped
   // on <body> by any state change at all, and by every restore. Note where it was to put it back.
@@ -1330,6 +1432,7 @@ function renderRemoved(removed) {
   const hadRow = had && removedListEl.contains(had) ? had.closest('.service') : null;
   const hadId = hadRow ? hadRow.dataset.id : null;
   const hadIndex = hadRow ? Array.from(removedListEl.children).indexOf(hadRow) : -1;
+  const hadForget = Boolean(hadRow && had.classList.contains('forget-btn'));
   removedListEl.replaceChildren();
   removedEmptyEl.hidden = removed.length > 0;
   // "Click one to add it back" over an empty list is an instruction with nothing to act on.
@@ -1355,9 +1458,15 @@ function renderRemoved(removed) {
     plus.className = 'restore-plus';
     plus.appendChild(svgIcon('plus'));
 
-    li.append(icon, label, plus);
+    // Only a site the user added: the built-in ones are the catalog, removed and restored but never
+    // deleted (main refuses anything else as well).
+    const custom = typeof svc.id === 'string' && svc.id.startsWith('custom-');
+    if (custom) li.append(icon, label, makeForgetBtn(svc), plus);
+    else li.append(icon, label, plus);
     li.addEventListener('click', () => window.shell.restoreService(svc.id));
     li.addEventListener('keydown', (e) => {
+      // Enter on the Delete button inside the row is that button's, not the row's restore.
+      if (e.target !== li) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         window.shell.restoreService(svc.id);
@@ -1371,8 +1480,10 @@ function renderRemoved(removed) {
   // list has emptied, which is still inside the sheet rather than out behind the scrim.
   if (hadRow) {
     const rows = Array.from(removedListEl.children);
+    const same = rows.find((r) => r.dataset.id === hadId);
     const target =
-      rows.find((r) => r.dataset.id === hadId) ||
+      (same && hadForget && same.querySelector('.forget-btn')) ||
+      same ||
       rows[Math.min(hadIndex, rows.length - 1)] ||
       sheetEls.removed.querySelector('.sheet-close') ||
       sheetEls.removed;
@@ -1524,8 +1635,12 @@ function applyState(next) {
 async function init() {
   // Not `initial` — that name is already the icon-letter helper above.
   const boot = await window.shell.getConfig();
-  bootHwDecode = boot.hwDecode !== false;
-  bootSmoothPlayback = boot.smoothPlayback !== false;
+  // What the process was launched with, as main remembers it — not this page's first state, which
+  // after the sidebar's renderer is reloaded is the already-changed setting, and the restart prompt
+  // would vanish with the change still unapplied. An older main without launchFlags: the old way.
+  const launch = boot.launchFlags && typeof boot.launchFlags === 'object' ? boot.launchFlags : boot;
+  bootHwDecode = launch.hwDecode !== false;
+  bootSmoothPlayback = launch.smoothPlayback !== false;
   playing = Boolean(boot.playing);
   document.body.classList.toggle('mpv', Boolean(boot.playerActive));
   applyState(boot);
@@ -1559,6 +1674,23 @@ async function init() {
   // Ctrl+, and Ctrl+K pressed anywhere but here — the app menu, or inside a service view, where
   // the page owns the keystroke until main.js takes it back.
   window.shell.onOpenSheet((name) => openSheet(name));
+  // Ctrl+Shift+B from the app menu with the sidebar stowed: main has handed this view the keyboard
+  // and wants the sidebar out. A row with keyboard focus is what keeps it out (keyboardInSidebar),
+  // so the active service's row takes it — or the first row, in a grid or with nothing active.
+  if (window.shell.onRevealSidebar) {
+    window.shell.onRevealSidebar(() => {
+      holdPeek();
+      const rows = Array.from(listEl.querySelectorAll('.service[tabindex]'));
+      const row =
+        (!state.gridMode && rows.find((r) => r.dataset.id === state.activeServiceId)) || rows[0];
+      // focusVisible, because the last input this page saw may well have been a click on a row,
+      // and Chromium then draws a scripted focus as a mouse one — no ring, and keyboardInSidebar()
+      // not holding the sidebar out for the keyboard that is about to use it.
+      if (row) row.focus({ focusVisible: true });
+      // Nothing to focus (every service removed): nothing holds it out, so let it go as usual.
+      else releasePeek();
+    });
+  }
   window.shell.onOpenPalette(() => {
     if (paletteOpen) closePalette();
     else openPalette();
@@ -1576,15 +1708,20 @@ async function init() {
     const wanted = adblockEl.checked;
     adblockEl.disabled = true;
     setAdblockSub(wanted ? 'Loading filter lists…' : ADBLOCK_SUB, false);
+    adblockBusy = true;
+    let ab;
     try {
-      renderAdblock(await window.shell.setAdblock(wanted));
+      ab = await window.shell.setAdblock(wanted);
     } catch {
       // The main process could not answer: show what the last state said rather than the tick the
       // user asked for, which may not be true.
-      renderAdblock(state.adblock);
+      ab = state.adblock;
     } finally {
+      adblockBusy = false;
       adblockEl.disabled = false;
     }
+    // Outside the try, so the flag is down by the time it renders.
+    renderAdblock(ab);
   });
 
   // Not over an error: "Filter list unavailable" is the thing to read until the state says
@@ -1594,7 +1731,9 @@ async function init() {
       state.adblock = { ...state.adblock, blocked, counts };
       refreshShields();
     }
-    if (adblockEl.checked && !adblockSubEl.classList.contains('error')) renderAdblockCount(blocked);
+    if (!adblockBusy && adblockEl.checked && !adblockSubEl.classList.contains('error')) {
+      renderAdblockCount(blocked);
+    }
   });
 
   // Pull fresh filter lists on demand. Rebuilding the engine reloads every open service, so report
@@ -1603,14 +1742,18 @@ async function init() {
     refreshBtn.disabled = true;
     const label = refreshBtn.textContent;
     refreshBtn.textContent = 'Updating…';
+    adblockBusy = true;
+    let ab;
     try {
-      renderAdblock(await window.shell.refreshFilters());
+      ab = await window.shell.refreshFilters();
     } catch {
-      renderAdblock(state.adblock);
+      ab = state.adblock;
     } finally {
+      adblockBusy = false;
       refreshBtn.disabled = false;
       refreshBtn.textContent = label;
     }
+    renderAdblock(ab);
   });
 
   // Applied in place by the injected controller, so there is nothing to wait for and no reload to

@@ -4,10 +4,15 @@
 // Each one is switchable on its own, because they are layout tweaks aimed at a site we do not
 // control. When YouTube next moves its DOM around, the remedy should be "untick the one that
 // broke" rather than "stop using the app". Nothing here goes near playback, DRM or the network:
-// the entire surface is a stylesheet plus a class on <html> (see enhance-youtube.js).
+// the surface is mostly a stylesheet plus a class on <html> (see enhance-youtube.js). The two
+// exceptions reach a little further: the Twitch controller presses the site's own theatre button,
+// and the Rumble controller intercepts the site's theatre toggle (the T key and its button) so
+// that it switches our layout instead.
 //
 // The shape lives in this file because both ends need it — the main process persists it
-// (config.js) and hands it out (main.js), and the service preload is what applies it.
+// (config.js) and hands it out (main.js). Nothing in the service preload applies it: service
+// views are sandboxed, so views.js (applyEnhancements) injects each site's controller into an
+// isolated world from main, on every document load and every settings change.
 
 // The features, by key. Adding one means: a key here, code to honour it in the site's controller
 // (enhance-youtube.js, enhance-twitch.js, enhance-crunchyroll.js, enhance-rumble.js), and a checkbox

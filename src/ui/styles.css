@@ -793,12 +793,12 @@ body:not(.grid-mode):not(.collapsed) .service:has(.del:focus-visible) {
 /* In grid mode the row's job is managing panes: the badges stay put (they have to be clickable,
    so they cannot yield to hover the way the shield does) and the remove-service × stands down,
    along with the blocked count, which would otherwise fight for the same spot. */
-body.grid-mode .service .shield,
-body.grid-mode .service .del {
+body.grid-mode #sidebar .service .shield,
+body.grid-mode #sidebar .service .del {
   display: none;
 }
 /* A full grid has no room for another pane, so rows stop reading as add targets. */
-body.grid-full .service {
+body.grid-full #service-list .service {
   cursor: default;
 }
 
@@ -1383,28 +1383,28 @@ body.collapsed .brand {
 }
 body.collapsed .brand-text,
 body.collapsed .brand-mark,
-body.collapsed .service .label {
+body.collapsed #sidebar .service .label {
   display: none;
 }
-body.collapsed .service {
+body.collapsed #sidebar .service {
   justify-content: center;
   padding: 7px 0;
   gap: 0;
 }
 /* The rail's rows are barely wider than the mark, so a bar beside it would sit on it. Lit, the mark
    wears a ring of its own colour instead — the same light, moved to where there is room for it. */
-body.collapsed .service::before {
+body.collapsed #sidebar .service::before {
   display: none;
 }
-body.collapsed .service.active {
+body.collapsed #sidebar .service.active {
   background: color-mix(in srgb, var(--brand) 16%, transparent);
 }
 /* A touch smaller in the rail, so the ring has room inside the list's clip on either side. */
-body.collapsed .service .icon {
+body.collapsed #sidebar .service .icon {
   width: 24px;
   height: 24px;
 }
-body.collapsed .service.active .icon {
+body.collapsed #sidebar .service.active .icon {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 65%, #fff 20%),
     0 0 14px -2px color-mix(in srgb, var(--brand) 80%, transparent);
 }
@@ -1421,10 +1421,10 @@ body.collapsed .toolbar button {
    number counts, so it reads as a stray digit crammed against the mark. The grid panel and the
    removed button have no sensible form in 56px either — the preview needs a readable aspect and
    the picker is a labelled row of three. */
-body.collapsed .service .del,
-body.collapsed .service .shield,
-body.playing:not(.grid-mode).collapsed .service.active .eq,
-body.collapsed .service .grid-num,
+body.collapsed #sidebar .service .del,
+body.collapsed #sidebar .service .shield,
+body.playing:not(.grid-mode).collapsed #sidebar .service.active .eq,
+body.collapsed #sidebar .service .grid-num,
 body.collapsed .grid-panel {
   display: none;
 }
@@ -2152,6 +2152,11 @@ kbd {
 #sheet-removed .service.restorable:hover .restore-plus {
   color: var(--text);
 }
+/* A site the user added can be deleted from its row (see makeForgetBtn); the button keeps its size
+   beside a long name rather than squeezing to nothing. */
+#sheet-removed .service .forget-btn {
+  flex-shrink: 0;
+}
 /* A standing note at the top of a sheet — the sandbox one in Settings. Amber-free on purpose: it is
    something to know, not an alarm, so it is the steel tick and a card like every other row. */
 .sheet-note {
@@ -2247,6 +2252,19 @@ kbd {
   display: none;
 }
 
+/* The sidebar with every service removed (see renderServices). Not a row: plain dim text in the
+   list's place, and nothing at all in the rail, which has no room for a sentence. */
+.services-empty {
+  padding: 10px 12px;
+  color: var(--dim-2);
+  font-size: 12px;
+  line-height: 1.5;
+  list-style: none;
+  cursor: default;
+}
+body.collapsed .services-empty {
+  display: none;
+}
 .empty {
   color: var(--dim-2);
   font-size: 12.5px;

@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('shell', {
   reorderServices: (orderedIds) => ipcRenderer.send('reorder-services', orderedIds),
   removeService: (id) => ipcRenderer.send('remove-service', id),
   restoreService: (id) => ipcRenderer.send('restore-service', id),
+  // Delete a removed site of the user's own for good, its sign-in with it. Built-in services cannot
+  // be forgotten, only removed. Resolves true once it is gone, false if main would not.
+  forgetService: (id) => ipcRenderer.invoke('forget-service', id),
   // A site of the user's own. Resolves to {ok: true, id} once it is in the sidebar (main has
   // already switched to it), or {ok: false, error} with a sentence fit to show as it is.
   addService: (name, url) => ipcRenderer.invoke('add-service', name, url),
@@ -62,6 +65,9 @@ contextBridge.exposeInMainWorld('shell', {
   // renderer could never have seen for itself, forwarded by the main process.
   onOpenSheet: (cb) => ipcRenderer.on('open-sheet', (_e, name) => cb(name)),
   onOpenPalette: (cb) => ipcRenderer.on('open-palette', () => cb()),
+  // Ctrl+Shift+B from the app menu while the auto-hide sidebar is stowed: main has just given this
+  // view the keyboard, and the sidebar comes out to meet it.
+  onRevealSidebar: (cb) => ipcRenderer.on('reveal-sidebar', () => cb()),
   // Running count of blocked requests, pushed every couple of seconds while blocking is on.
   onAdblockStats: (cb) => ipcRenderer.on('adblock-stats', (_e, stats) => cb(stats)),
   // Download percentage while an update is being fetched; null when it finishes or fails.

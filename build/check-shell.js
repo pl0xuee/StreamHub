@@ -188,6 +188,53 @@ for (const dir of ['src', path.join('src', 'ui'), 'build']) {
 // eslint-disable-next-line no-console
 console.log(`PASS  ${parsed} source file(s) in src/, src/ui/ and build/ parse`);
 
+// ---- The mpv controls, which only mpv ever parses ----
+//
+// src/mpv-osc.lua is the same kind of file as the injected scripts above: nothing in this repo
+// reads it, and its one consumer fails quietly. mpv.js hands it to mpv with --script and --no-osc
+// together, so a syntax error in it does not stop the film — mpv logs the error and plays on, with
+// its own controls switched off and ours never loaded. Esc, q, the track menus and Shift+N all
+// live in that script, so the user is left with a full-pane film and no way back to the library.
+//
+// Node cannot parse Lua, so this borrows whichever Lua compiler is installed, asking each one only
+// to compile: `luajit -bl` lists bytecode and `luac -p` parses, and neither runs a line of the
+// script. LuaJIT first, because it is what mpv is usually built against; the Lua 5.1 and 5.2
+// compilers after it accept the same syntax this file is written in. None installed is a warning
+// rather than a failure, so the check still runs on a machine without Lua — CI installs luajit,
+// so there it always runs.
+{
+  const { execFileSync } = require('child_process');
+  const osc = path.join(__dirname, '..', 'src', 'mpv-osc.lua');
+  const compilers = [
+    ['luajit', ['-bl', osc]],
+    ['luac5.1', ['-p', osc]],
+    ['luac5.2', ['-p', osc]],
+    ['luac', ['-p', osc]],
+  ];
+  let checkedWith = null;
+  let parses = false;
+  for (const [bin, args] of compilers) {
+    try {
+      execFileSync(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      checkedWith = bin;
+      parses = true;
+    } catch (err) {
+      if (err.code === 'ENOENT') continue; // not installed: try the next one
+      checkedWith = bin;
+      const said = err.stderr && String(err.stderr).trim();
+      fail(`src/mpv-osc.lua has a syntax error (${bin})`, new Error(said || err.message));
+    }
+    break;
+  }
+  if (!checkedWith) {
+    // eslint-disable-next-line no-console
+    console.warn('WARN  src/mpv-osc.lua not checked — no luajit or luac found (install luajit)');
+  } else if (parses) {
+    // eslint-disable-next-line no-console
+    console.log(`PASS  src/mpv-osc.lua parses (${checkedWith})`);
+  }
+}
+
 if (failures) {
   // eslint-disable-next-line no-console
   console.error(`\n${failures} check(s) failed`);

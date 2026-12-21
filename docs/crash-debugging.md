@@ -12,12 +12,12 @@ From the build that includes `src/crashlog.js` onwards:
 
 | What | Where |
 |---|---|
-| Minidumps (every process) | `~/.config/StreamHub/Crashpad/pending/*.dmp` |
-| Crash log (one JSON line per crash) | `~/.config/StreamHub/logs/crashes.log` |
-| Worker log (opt-in, see below) | `~/.config/StreamHub/logs/workers.log` |
+| Minidumps (every process) | `~/.config/streamhub/Crashpad/pending/*.dmp` |
+| Crash log (one JSON line per crash) | `~/.config/streamhub/logs/crashes.log` |
+| Worker log (opt-in, see below) | `~/.config/streamhub/logs/workers.log` |
 
-A run from source (`npm start`) uses `~/.config/streamhub` instead. The first line written each
-launch (`"event":"started"`) prints the exact minidump folder.
+The folder name is lowercase, from a run from source and from the AppImage alike. The first line
+written each launch (`"event":"started"`) prints the exact minidump folder.
 
 Each `render-process-gone` entry has the reason and exit code, the page URL, which service and pane
 it was, and the Electron/Chrome versions. About five seconds later a `minidumps` entry names the
@@ -25,6 +25,13 @@ it was, and the Electron/Chrome versions. About five seconds later a `minidumps`
 that were running, and the iframe each one belonged to.
 
 ## 2. Turn on worker logging and wait for a crash
+
+Quit StreamHub fully first (tray menu → Quit; closing the window is not enough with "Keep running in
+tray" on). Only one copy runs at a time: a second launch just brings the running window forward and
+ignores the flags it was given. A fresh `"event":"started"` line with
+`"workerLog":true` at the end of `crashes.log` is how to tell it took; for the step-5 flags, the
+`pgrep` check at the end of step 5. A `"flags-ignored"` line instead means a copy was already
+running and kept going without them.
 
 ```sh
 ~/Applications/StreamHub.AppImage --streamhub-log-workers
@@ -37,7 +44,7 @@ workers, but it is still a change, so it is off by default.
 After the next crash:
 
 ```sh
-cd ~/.config/StreamHub/logs
+cd ~/.config/streamhub/logs
 tail -n 5 crashes.log
 grep -B2 -A2 '"render-process-gone"' crashes.log | tail -n 20
 ```
@@ -62,7 +69,7 @@ tar xJf minidump-stackwalk-x86_64-unknown-linux-gnu.tar.xz
 WALK=$(find . -name minidump-stackwalk -type f | head -1)
 
 # The newest dump:
-DMP=$(ls -t ~/.config/StreamHub/Crashpad/pending/*.dmp | head -1)
+DMP=$(ls -t ~/.config/streamhub/Crashpad/pending/*.dmp | head -1)
 "$WALK" --symbols-path sym/breakpad_symbols "$DMP" > stack.txt
 less stack.txt
 ```
@@ -110,6 +117,10 @@ printf '[Coredump]\nProcessSizeMax=8G\nExternalSizeMax=8G\n' | sudo tee /etc/sys
 
 ## 5. Experiments: one at a time, for a day each
 
+As in step 2, quit StreamHub fully (tray menu → Quit) before each launch below, or the running copy
+comes forward without the new flag and the day's data is for the wrong configuration. Confirm with
+the `pgrep` check below every time.
+
 Each line is a whole launch command. Run StreamHub the way it usually crashes (same services, same
 kind of use), note the start time, and check `crashes.log` afterwards. Three crashes in ~24 h means
 a quiet 24–48 h is a weak signal, not proof. Run each for at least two days if you can.
@@ -145,7 +156,14 @@ pgrep -af 'type=renderer' | grep -o -- '--js-flags=[^ ]*\|--disable-features=[^ 
 
 ## 6. What to send back
 
-- `~/.config/StreamHub/logs/crashes.log` and `workers.log`
+- `~/.config/streamhub/logs/crashes.log` and `workers.log`
 - `stack.txt` from step 3, for at least one crash
 - the four gdb values from step 4, for one existing core
 - which experiment from step 5 was running, and from when to when
+
+A note on what is in those two logs. `crashes.log` and `workers.log` record the address of each
+page and worker, but without its query string or fragment: a `?…` marks where one was, so sign-in
+codes, tokens and account ids in an address are not written down. Pages the app itself shows (the
+`file:` ones, such as the offline page) keep only their file name. The paths themselves are kept —
+`https://www.netflix.com/watch/81234567` says which title was open — so read both files through
+before posting them anywhere public, and send them privately if you would rather not.

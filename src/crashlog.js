@@ -6,10 +6,10 @@
 //
 //   * Crashpad, started with uploading off. A crash in any process — the main one, the GPU one, a
 //     renderer, a utility process — writes a minidump into app.getPath('crashDumps')
-//     (~/.config/StreamHub/Crashpad), which can be symbolized against Electron's published symbols.
+//     (~/.config/streamhub/Crashpad), which can be symbolized against Electron's published symbols.
 //     Nothing is sent anywhere: there is no submitURL, and uploadToServer is false.
 //
-//   * A crash log, ~/.config/StreamHub/logs/crashes.log, one JSON object per line: which process,
+//   * A crash log, ~/.config/streamhub/logs/crashes.log, one JSON object per line: which process,
 //     why (Chromium's reason and exit code), which page it was showing, and the minidump it left.
 //     The minidump says *where* it crashed; this says what the app was doing at the time, which a
 //     stack alone does not.
@@ -40,9 +40,38 @@ function logDir() {
   return path.join(app.getPath('userData'), 'logs');
 }
 
+// An address as the logs keep it: where the page was, never what it was carrying.
+//
+// The docs ask for these files in bug reports, and a renderer is quite likely to go down mid sign-in
+// — a popup sitting on an OAuth redirect has its credential in the address itself (?code=,
+// #access_token=, id_token=, a magic link's token), and an ad frame's query is the account's
+// membership, country and request ids. So the query and fragment are dropped, and only marked as
+// having been there. Anything that is not http(s) keeps only its scheme, bar about: (about:blank is
+// worth knowing) and the app's own file: pages, which keep their file name but not the home folder
+// leading to it. A blob: keeps the origin it was made by. A string that is not a URL at all — the
+// 'iframe' placeholder — is kept as it is.
 function clip(s) {
   const str = typeof s === 'string' ? s : '';
-  return str.length > MAX_URL_CHARS ? `${str.slice(0, MAX_URL_CHARS)}…` : str;
+  let out = str;
+  try {
+    const u = new URL(str);
+    const rest = u.search || u.hash ? '?…' : '';
+    if (u.protocol === 'http:' || u.protocol === 'https:') out = `${u.origin}${u.pathname}${rest}`;
+    else if (u.protocol === 'blob:') {
+      let origin = '';
+      try {
+        origin = new URL(u.pathname).origin;
+      } catch {
+        // An opaque blob: nothing more to say about where it came from.
+      }
+      out = `blob:${origin}`;
+    } else if (u.protocol === 'about:') out = `about:${u.pathname}${rest}`;
+    else if (u.protocol === 'file:') out = `file:…/${u.pathname.split('/').pop()}${rest}`;
+    else out = `${u.protocol}…`;
+  } catch {
+    // Not a URL: kept.
+  }
+  return out.length > MAX_URL_CHARS ? `${out.slice(0, MAX_URL_CHARS)}…` : out;
 }
 
 function append(name, entry) {
@@ -207,7 +236,7 @@ function watchCrashes(describe) {
 // wrapped, nothing runs in its world, and no Debugger or Runtime domain is enabled (which is what
 // would change how V8 compiles the page). Workers are not paused at start.
 //
-// Written to ~/.config/StreamHub/logs/workers.log. Only with --streamhub-log-workers.
+// Written to ~/.config/streamhub/logs/workers.log. Only with --streamhub-log-workers.
 function trackWorkers(wc) {
   if (!LOG_WORKERS || !wc || wc.isDestroyed()) return;
   const dbg = wc.debugger;

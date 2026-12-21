@@ -96,6 +96,11 @@ jobs:
       - name: Install dependencies (also downloads the castLabs Electron + Widevine binary)
         run: npm ci # exactly the lockfile, which is what was reviewed and tested
 
+      # luajit so the check below also parses src/mpv-osc.lua, which it otherwise only warns about.
+      - name: Install luajit (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq luajit
+
       # The injected Jellyfin shell is one long template literal, and a stray backtick in it
       # breaks the app in a way only this check notices before users do. See build/check-shell.js.
       - name: Check the injected scripts parse
@@ -165,7 +170,13 @@ jobs:
         id: changelog
         run: |
           CUR="${GITHUB_REF_NAME}"
-          PREV=$(git describe --tags --abbrev=0 "${CUR}^" 2>/dev/null || true)
+          # A stable release diffs against the previous stable one, skipping any test tags in
+          # between: v1.0.0 after v1.0.0-rc.1 should list everything since v0.9.0, not just what
+          # changed since the rc. A test tag diffs against the nearest tag of either kind.
+          case "$CUR" in
+            *-*) PREV=$(git describe --tags --abbrev=0 "${CUR}^" 2>/dev/null || true) ;;
+            *) PREV=$(git describe --tags --abbrev=0 --exclude='*-*' "${CUR}^" 2>/dev/null || true) ;;
+          esac
           if [ -n "$PREV" ]; then
             RANGE="${PREV}..${CUR}"
             HEADER="Changes since ${PREV}"

@@ -16,13 +16,14 @@ const {
   net,
   powerSaveBlocker,
   screen,
+  session,
   shell,
 } = require('electron');
 
 const { autoUpdater } = require('electron-updater');
 
 const configStore = require('./config');
-const { normalizeServerUrl, needsWidevine } = require('./services');
+const { normalizeServerUrl, needsWidevine, CHROME_UA } = require('./services');
 const { ViewManager, GRID_LAYOUTS } = require('./views');
 const { adblocker } = require('./adblock');
 const { cleanEnhance } = require('./enhance');
@@ -34,6 +35,14 @@ const { JellyfinApi } = require('./jellyfin-api');
 const displayScale = require('./display-scale');
 const icons = require('./icons');
 const crashlog = require('./crashlog');
+
+// The browser every webContents claims to be when nothing more specific was set on it. A popup a
+// service opens — a sign-in window, mostly — is a webContents of its own that takes neither its
+// session's UA nor one set on it afterwards (setUserAgent only reaches navigations main starts), so
+// its navigator.userAgent said "… streamhub/x Electron/y" under Sec-CH-UA headers and a
+// userAgentData claiming Google Chrome. Set before any window or view exists, so none of them
+// starts out with the old one. Nothing in src/ui reads navigator.userAgent.
+app.userAgentFallback = CHROME_UA;
 
 // StreamHub runs natively on Wayland wherever there is a Wayland session — Electron's own choice
 // when no --ozone-platform is given — and on X11 everywhere else.
@@ -93,7 +102,25 @@ const gotInstanceLock = app.requestSingleInstanceLock();
 if (!gotInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => showWindow());
+  app.on('second-instance', (_e, argv) => {
+    // A second launch carrying the crash-debugging flags (docs/crash-debugging.md) changes nothing
+    // here: they are read once, as this process started. Said in the crash log, which is where
+    // someone following those steps looks to see whether a flag took, rather than leaving the
+    // missing "started" line as the only clue.
+    const ignored = (Array.isArray(argv) ? argv : []).filter(
+      (a) =>
+        typeof a === 'string' &&
+        (a === '--streamhub-log-workers' || a.startsWith('--js-flags=') || a.startsWith('--disable-features=')),
+    );
+    if (ignored.length) {
+      crashlog.append('crashes.log', {
+        event: 'flags-ignored',
+        flags: ignored.map((a) => a.slice(0, 200)),
+        why: 'StreamHub was already running; quit it fully (tray menu, Quit) and launch again',
+      });
+    }
+    showWindow();
+  });
   // Crashpad and the crash log, before any child process exists to crash. See crashlog.js.
   crashlog.startCrashReporter();
   crashlog.watchCrashes((wc) => {
@@ -106,6 +133,13 @@ if (!gotInstanceLock) {
 // ready — because two of the settings are Chromium command-line switches, and those have to be
 // set before Chromium starts.
 let config = gotInstanceLock ? configStore.load() : { services: [], removed: [], settings: {} };
+
+// The two launch-flag settings as this process actually started with them. The settings sheet
+// offers a restart while a switch differs from these; it used to work that out from the first
+// state its own page was sent, which after the sidebar's renderer crashed and was reloaded was the
+// already-changed setting — so the prompt vanished with the change still unapplied.
+const launchHwDecode = config.settings.hwDecode !== false;
+const launchSmoothPlayback = config.settings.smoothPlayback !== false;
 
 // Decode video on the GPU. Chromium ships with this off on Linux — not because it does not
 // work, but because a driver that gets it wrong shows garbage and Google would rather not field
@@ -559,6 +593,31 @@ function jellyfinOwnerView() {
   return views.find(owns) || null;
 }
 
+// The owning page starting over is the film losing its owner too, though the view is still there.
+//
+// syncPlayer stops the film when the owner's view is gone, but a reload keeps the same webContents
+// and the same id: Ctrl+R, or the crash recovery in views.js reloading the page or putting up the
+// offline page. The new jellyfin-web knows nothing of the film — no source, never started — so it
+// drops every event mpv sends it: 'next' marked the item played and went nowhere, an episode that
+// ended never led to the next one, and the film went on playing over a page with no controls for
+// it. So the film stops when its page navigates away or its renderer dies, as it does when the
+// pane closes.
+//
+// Told by views.js (onDocumentGone), which hears every main-frame document commit and every renderer
+// death of a view, and not the in-page navigations jellyfin-web routes by: those keep the page and
+// the film with it. Watching the commit rather than the start of a navigation matters too — one
+// that never commits (a download, a 204, one the will-navigate guard turns away) leaves the page
+// exactly where it was, film and all.
+function jellyfinOwnerLeft(view) {
+  const wc = view && view.webContents;
+  if (!wc || wc.isDestroyed() || jellyfinOwnerId === null || wc.id !== jellyfinOwnerId) return;
+  if (jellyfinPlayer && jellyfinPlayer.isActive()) {
+    // The same stop the page's own Stop sends, so 'active' false goes out and the server hears the
+    // old item's play session end where it was.
+    jellyfinPlayer.stop().catch(() => {});
+  }
+}
+
 // Whether the renderer was last told a film is beside the sidebar. See 'player-active'.
 let filmBesideChrome = false;
 
@@ -706,6 +765,9 @@ function statePayload() {
     },
     hwDecode: config.settings.hwDecode !== false,
     smoothPlayback: config.settings.smoothPlayback !== false,
+    // What those two were when this process started (see launchHwDecode): the sheet compares the
+    // switches against these to know whether a restart is still owed.
+    launchFlags: { hwDecode: launchHwDecode, smoothPlayback: launchSmoothPlayback },
     // The switch only means anything under XWayland, so the sheet hides it everywhere else.
     smoothPlaybackApplies,
     // Running without Chromium's sandbox (see sandboxOff); the sheet explains why and what fixes it.
@@ -791,17 +853,18 @@ async function warnWidevineIfNeeded(service) {
     defaultId: 0,
     cancelId: 1,
   });
-  if (r.response === 0) {
-    // From an AppImage, app.relaunch() races the mount teardown (see relaunchAfterExit).
-    if (process.env.APPIMAGE) relaunchAfterExit(process.env.APPIMAGE);
-    else app.relaunch();
-    app.quit();
-  }
+  if (r.response === 0) restartApp();
 }
 
 function switchService(serviceId) {
   const service = config.services.find((s) => s.id === serviceId);
   if (!service) return;
+  // Leaving the grid for one of its own services keeps the tile that was being watched, as turning
+  // the grid off does (see setGridMode): with that service's single-mode pane closed and only an
+  // extra tile of it left, show() would otherwise destroy the tile and bring back the old hidden
+  // view in its place.
+  const pane = gridMode && gridPanes.find((p) => p.serviceId === serviceId);
+  if (pane && !gridPanes.some((p) => p.paneId === serviceId)) viewManager.adoptAsPrimary(pane.paneId);
   // Picking a single service leaves grid mode: this is the way back to one view.
   gridMode = false;
   gridPanes = [];
@@ -839,6 +902,13 @@ function reconcileGrid() {
 // turning it off collapses back to the grid's primary pane as the single view.
 function setGridMode(on) {
   if (on) {
+    // Nothing to tile: every service has been removed. Turning the grid on anyway left an empty
+    // preview and 'Click a service to add a pane' over a list with nothing in it. The broadcast
+    // still goes out, so the toggle the user just pressed re-renders as off.
+    if (!gridPanes.length && !(activeServiceId || config.services[0])) {
+      broadcast();
+      return;
+    }
     gridMode = true;
     if (!gridPanes.length) {
       const seed = activeServiceId || (config.services[0] && config.services[0].id);
@@ -1143,6 +1213,9 @@ function createWindow() {
   };
   // A different set of views on screen: the Jellyfin view may just have left it, or come back.
   viewManager.onVisibleChange = () => syncPlayer();
+  // A view's page started over or its renderer died: if it was the one a film belongs to, the film
+  // goes with it (see jellyfinOwnerLeft).
+  viewManager.onDocumentGone = (view) => jellyfinOwnerLeft(view);
   // A film paused because the user switched away still belongs to the Jellyfin page behind it —
   // that page is how its progress is reported and how it is resumed — so the page is not one of
   // the idle views the manager may release while there is a film in it.
@@ -1378,7 +1451,11 @@ function buildAppMenu() {
       accelerator: `CmdOrCtrl+${n}`,
       click: () => {
         const service = config.services[n - 1];
-        if (service && viewManager) switchService(service.id);
+        if (!service || !viewManager) return;
+        // In grid mode a service is picked by tiling it, as its sidebar row does; switching here
+        // instead tore the whole grid down and cut off every other pane's stream.
+        if (gridMode) addGridPane(service.id);
+        else switchService(service.id);
       },
     });
   }
@@ -1406,7 +1483,7 @@ function buildAppMenu() {
           {
             label: 'Toggle Sidebar',
             accelerator: 'CmdOrCtrl+Shift+B',
-            click: () => toggleSidebar(),
+            click: () => revealOrToggleSidebar(),
           },
           {
             label: 'Grid',
@@ -1470,7 +1547,11 @@ onChrome('toggle-grid', () => setGridMode(!gridMode));
 // While grid mode is on, clicking a sidebar service adds a pane for it. Clicking one already in
 // the grid adds *another* pane rather than removing it, so a service can be tiled several times
 // over — two Twitch streams at once, say. Removal is per pane, below.
-onChrome('add-grid-pane', (_e, serviceId) => {
+onChrome('add-grid-pane', (_e, serviceId) => addGridPane(serviceId));
+
+// Also what Ctrl+1…9 and adding a site do while gridded, so that every way of picking a service
+// in grid mode means the same thing the sidebar row does.
+function addGridPane(serviceId) {
   if (!config.services.some((s) => s.id === serviceId)) return;
   // Asking for a pane from single view is a way *into* the grid, not a no-op: seed the grid with
   // whatever is showing, then tile the chosen service beside it. This is what Shift+Enter in the
@@ -1483,7 +1564,7 @@ onChrome('add-grid-pane', (_e, serviceId) => {
   persist();
   broadcast();
   warnWidevineIfNeeded(config.services.find((s) => s.id === serviceId));
-});
+}
 
 // Close one pane, identified by pane id so that closing the first of two Twitch tiles leaves the
 // other one exactly as it was. The last pane is kept — the grid toggle is how you leave the mode,
@@ -1673,6 +1754,15 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
   if (!fromJellyfinView(event) || !jellyfinPlayer) return null;
   const p = payload || {};
   try {
+    // Everything but starting a film and asking after it acts on the one mpv, and so is the owning
+    // pane's alone. Without this a pane whose film had just been taken over could stop the new
+    // one: the 'stopped' it is sent as its own ends makes jellyfin-web call stop straight back,
+    // which arrived while the other pane's play was still loading and tore it down. A stray seek,
+    // volume, track or next-episode call from a non-owner pane likewise landed on someone else's
+    // film.
+    if (method !== 'play' && method !== 'getState' && jellyfinOwnerId !== null && event.sender.id !== jellyfinOwnerId) {
+      return null;
+    }
     switch (method) {
       case 'play': {
         // Only a media URL from the server the user configured.
@@ -1818,7 +1908,9 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
       case 'stop':
         return await jellyfinPlayer.stop();
       case 'seek':
-        return jellyfinPlayer.mpv ? await jellyfinPlayer.mpv.seek(Number(p.seconds) || 0) : null;
+        // Through the player, not straight to mpv: a seek of the page's own means the user is still
+        // watching, and lets go of a credits skip's pin on the position (see Player.seek).
+        return await jellyfinPlayer.seek(Number(p.seconds) || 0);
       case 'setVolume':
         return jellyfinPlayer.mpv ? await jellyfinPlayer.mpv.setVolume(Number(p.volume)) : null;
       case 'setMuted':
@@ -1868,6 +1960,22 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
 
 // The sidebar's collapse button, and Ctrl+Shift+B from the app menu.
 onChrome('toggle-sidebar', () => toggleSidebar());
+
+// The menu's half. With auto-hide on, which is the default, the sidebar is usually stowed off the
+// edge, and flipping full/rail there changed a preference nobody could see — the one shortcut that
+// sounds like it brings the sidebar out did nothing visible, and the next peek came out as the
+// rail. So from a stowed sidebar it brings it out instead, with the keyboard, the way the quick
+// switch does; once it is out, the same keys toggle it as before. The sidebar's own collapse button
+// can only be clicked while it is out, so it goes straight to toggleSidebar.
+function revealOrToggleSidebar() {
+  const stowed = config.settings.autoHideSidebar !== false && chromeRegion === 'peek';
+  if (stowed && chromeView && !chromeView.webContents.isDestroyed()) {
+    chromeView.webContents.focus();
+    chromeView.webContents.send('reveal-sidebar');
+    return;
+  }
+  toggleSidebar();
+}
 
 function toggleSidebar() {
   sidebarCollapsed = !sidebarCollapsed;
@@ -1940,6 +2048,38 @@ onChrome('restore-service', (_e, serviceId) => {
   else broadcast();
 });
 
+// Delete a site the user added, for good: the undo for add-a-site. Removing one only moves it to the
+// removed list, and that list offers nothing but restore, so a mistyped address sat there for ever
+// with a login partition of its own — and adding it again was refused as already removed.
+//
+// Only a custom site, and only from the removed list. The built-in services are the catalog: those
+// are removed and restored, never forgotten, and a service still in the sidebar has to be removed
+// first, which is what tears its views and grid panes down.
+handleChrome('forget-service', async (_e, serviceId) => {
+  if (typeof serviceId !== 'string' || !serviceId.startsWith('custom-')) return false;
+  const idx = config.removed.findIndex((s) => s.id === serviceId);
+  if (idx === -1) return false;
+  config.removed.splice(idx, 1);
+  viewManager.destroyView(serviceId);
+  // Its sign-in goes with it. The partition directory itself stays — Chromium has no way to delete
+  // one from a running app — but nothing is left in it.
+  try {
+    const ses = session.fromPartition(`persist:${viewManager.key(serviceId)}`);
+    await ses.clearStorageData();
+    await ses.clearCache();
+  } catch {
+    // Nothing to sign out of is no reason to keep the entry.
+  }
+  if (Array.isArray(config.settings.adblockOff) && config.settings.adblockOff.includes(serviceId)) {
+    config.settings.adblockOff = config.settings.adblockOff.filter((id) => id !== serviceId);
+    adblocker.setExcluded(config.settings.adblockOff);
+  }
+  icons.forget(serviceId);
+  persist();
+  broadcast();
+  return true;
+});
+
 // Add a site of the user's own — Pluto TV, Nebula, whatever the built-in list does not have. The
 // README has always promised "any others you add", and config.sanitize has always been able to
 // hold one; until now the only way in was hand-editing services.json.
@@ -1975,9 +2115,14 @@ handleChrome('add-service', (_e, name, input) => {
   if (!url) return { ok: false, error: 'That cannot be read as a web address.' };
   // Already in the list, or in the removed one: point at it rather than adding a twin that would
   // share nothing with it — not even the login.
+  //
+  // Compared by host, not by origin: the shipped entries are www hosts (https://www.netflix.com) and
+  // people type the bare domain, and http and https of one host are the same site. An exact origin
+  // match let 'netflix.com' in as a second, signed-out Netflix with a partition of its own.
+  const siteKey = (u) => u.hostname.toLowerCase().replace(/^www\./, '') + (u.port ? `:${u.port}` : '');
   const same = (s) => {
     try {
-      return new URL(s.url).origin === url.origin;
+      return siteKey(new URL(s.url)) === siteKey(url);
     } catch {
       return false;
     }
@@ -2002,8 +2147,15 @@ handleChrome('add-service', (_e, name, input) => {
   config.services.push(service);
   persist();
   // Opened at once: adding a site is asking to go there, and its first visit is what signs in and
-  // teaches the sidebar its logo. switchService persists and broadcasts on its own.
-  switchService(service.id);
+  // teaches the sidebar its logo. Both of these persist and broadcast on their own.
+  //
+  // While gridded it goes in as a pane, as any service picked in grid mode does. switchService
+  // would leave the grid and stop every stream in it, which nothing in the form warns of. A grid
+  // that is already full is left alone: the site is in the sidebar, ready for when there is room.
+  if (gridMode) {
+    if (gridPanes.length < MAX_GRID_PANES) addGridPane(service.id);
+    else broadcast();
+  } else switchService(service.id);
   return { ok: true, id: service.id };
 });
 
@@ -2011,12 +2163,23 @@ handleChrome('add-service', (_e, name, input) => {
 // offer it once they are changed. Inside an AppImage app.relaunch() would start the mounted copy,
 // which is unmounted as this one exits, so the AppImage itself is started instead, the same way an
 // installed update is (see relaunchAfterExit).
-handleChrome('restart-app', () => {
+//
+// Outside an AppImage it is app.relaunch(), which starts the successor with this process's own
+// environment — and that environment has CHROME_DESKTOP in it, set by Chromium on itself, which
+// kills a starting Electron at the zygote (see relaunchAfterExit). Left in, Restart quit the app
+// from `npm start` or the pacman package and nothing ever came back.
+function restartApp() {
   quitting = true;
   if (process.env.APPIMAGE) relaunchAfterExit(process.env.APPIMAGE);
-  else app.relaunch();
+  else {
+    // Deleting it from process.env unsets it for real, and app.relaunch() passes on what is left.
+    delete process.env.CHROME_DESKTOP;
+    app.relaunch();
+  }
   app.quit();
-});
+}
+
+handleChrome('restart-app', () => restartApp());
 
 // ---- Self-hosted services (Jellyfin) ----
 //

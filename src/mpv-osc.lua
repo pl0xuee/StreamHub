@@ -2499,8 +2499,11 @@ end
 for _, key in ipairs({ 'ESC', 'q', 'Q' }) do
   mp.add_forced_key_binding(key, 'streamhub-osc-leave-' .. key, leave(true))
 end
-for _, key in ipairs({ 'STOP', 'POWER', 'CLOSE_WIN' }) do
-  mp.add_forced_key_binding(key, 'streamhub-osc-leave-' .. key, leave(false))
+-- Ctrl+W and Ctrl+C are mpv's own quit keys too, and Ctrl+W is the one a browser hand reaches for
+-- to close something. Left to mpv they ended the process outright: no way out of fullscreen first,
+-- and the next film had to start mpv again. The '+' is kept out of the binding's name.
+for _, key in ipairs({ 'STOP', 'POWER', 'CLOSE_WIN', 'ctrl+w', 'ctrl+c' }) do
+  mp.add_forced_key_binding(key, 'streamhub-osc-leave-' .. (key:gsub('%+', '-')), leave(false))
 end
 
 -- The keys that change subtitle timing and volume, made quiet. They do what mpv's own do, without

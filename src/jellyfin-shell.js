@@ -542,6 +542,59 @@ function jellyfinShellJs(options) {
       return out;
     }
 
+    // The source's audio and subtitle streams by Jellyfin index, with only what decides whether
+    // the playback manager can switch to one in place: an audio stream's codec, and a subtitle's
+    // delivery method worked out the way jellyfin-web works it out (getDeliveryMethod) — its own
+    // DeliveryMethod, or failing that External for a file of its own and Embed for the rest.
+    function trackTable(options) {
+      const source = (options && options.mediaSource) || {};
+      const streams = Array.isArray(source.MediaStreams) ? source.MediaStreams : [];
+      const out = { audio: {}, subtitle: {} };
+      streams.forEach(function (s) {
+        if (!s || num(s.Index) === null) return;
+        if (s.Type === 'Audio') {
+          out.audio[s.Index] = { codec: String(s.Codec || '').toLowerCase() };
+        } else if (s.Type === 'Subtitle') {
+          out.subtitle[s.Index] = {
+            delivery: s.DeliveryMethod || (s.IsExternal ? 'External' : 'Embed'),
+          };
+        }
+      });
+      return out;
+    }
+
+    // Whether handing an audio change made in mpv to the playback manager leaves the stream
+    // alone. It only switches in place for a direct-played file, and then only to a codec the
+    // device profile direct-plays; anything else it answers with changeStream — a fresh
+    // PlaybackInfo and a transcode, restarting the film the user only wanted to hear in French.
+    function audioSwitchInPlace(index) {
+      if (state.playMethod !== 'DirectPlay') return false;
+      const track = state.tracks && state.tracks.audio[index];
+      if (!track || !track.codec) return false;
+      const video = PROFILE.DirectPlayProfiles.filter(function (p) {
+        return p.Type === 'Video';
+      })[0];
+      const codecs = String((video && video.AudioCodec) || '').toLowerCase().split(',');
+      return codecs.indexOf(track.codec) !== -1;
+    }
+
+    // The same for subtitles, following setSubtitleStreamIndex's own rules for a direct-played
+    // file: a track it can show in place is External or Embed, and so must the one it is leaving
+    // be — except when switching off, where only a burned-in (Encode) track needs a restart.
+    // 'from' is the playback manager's idea of the current track, not the mirror: it is its
+    // rules being predicted, and the two differ after any change skipped here.
+    function subtitleSwitchInPlace(from, to) {
+      if (state.playMethod !== 'DirectPlay') return false;
+      const table = (state.tracks && state.tracks.subtitle) || {};
+      const current = from === null || from === -1 ? null : table[from] || null;
+      if (to === -1) return !current || current.delivery !== 'Encode';
+      const target = table[to];
+      const inPlace = function (t) {
+        return t.delivery === 'External' || t.delivery === 'Embed';
+      };
+      return Boolean(target) && inPlace(target) && (!current || inPlace(current));
+    }
+
     // A server path made absolute. DeliveryUrl comes back as /Videos/..., rooted at the server
     // rather than the page, so a server under a path on a reverse proxy needs its own address
     // prefixed — which is what ApiClient.getUrl does — not the page's origin.
@@ -672,6 +725,10 @@ function jellyfinShellJs(options) {
         state.stopping = false;
         endAdvance(); // the change-over this was waiting for has come
         state.src = stream.url;
+        // How it is being served, and what its tracks are, for a track changed in mpv's own menus
+        // to be handed on to the playback manager — see the 'tracks' event.
+        state.playMethod = stream.playMethod;
+        state.tracks = trackTable(options);
         // The tracks this item starts on, so the menus tick them before anything is changed.
         if (num(stream.audioIndex) !== null) state.audioIndex = stream.audioIndex;
         if (num(stream.subtitleIndex) !== null) state.subtitleIndex = stream.subtitleIndex;
@@ -947,6 +1004,14 @@ function jellyfinShellJs(options) {
             // (main will not play a URL from anywhere but the configured server) also carries an
             // empty streamInfo: retrying as a transcode would only be refused again, so this is
             // what tells jellyfin-web not to bother.
+            //
+            // So does a failure of mpv itself — it would not start, its socket died, it went away.
+            // jellyfin-web decides to retry by the stream alone, never the error's type, and a
+            // transcode cannot mend a player that will not run. Retried, each attempt opened a new
+            // play session that the server counted as a play — two extra plays and the watched
+            // mark cleared — and spawned mpv again, all before the error was finally shown. A file
+            // mpv could not decode is main's 'decode', and keeps its retry: that one a transcode
+            // can fix.
             case 'error': {
               state.started = false;
               state.paused = true;
@@ -966,24 +1031,59 @@ function jellyfinShellJs(options) {
                     : code === 'decode' ? 'MEDIA_DECODE_ERROR'
                       : 'PLAYER_ERROR',
               };
-              if (code === 'refused') err.streamInfo = { url: '' };
+              if (code === 'refused' || code === 'player') err.streamInfo = { url: '' };
               emit('error', err);
               break;
             }
             // The user picked another track in mpv's own menus (a, c). The mirrors are what the
-            // getters answer from, so jellyfin-web's track menu ticks what is really playing, and
-            // its next progress report says so too; the events are the ones its own players raise
-            // for the same change, which is what makes the OSD and a remote redraw.
+            // player's getters answer from, but jellyfin-web never asks them: a player it manages
+            // the playlist for has its track state kept in the playback manager, and its menus
+            // and every progress and stop report the page sends are read from there. Changed
+            // only here, the page went on ticking and reporting the old track, the server's
+            // session flipped between that and main's reports, and the page's stop — the last
+            // word — recorded the wrong one. So the change goes through the playback manager's
+            // own setters, which set its state, call back into the player (main is already on
+            // that track, so it is a no-op there) and raise the change event themselves.
+            //
+            // Only where they would switch in place, though. Where they would not, they answer
+            // with changeStream — a fresh PlaybackInfo and a restart as a transcode — for a track
+            // mpv is already playing. There only the bare event goes out, and the page's reports
+            // stay behind on that one change.
             case 'tracks': {
+              const pm = playbackManager;
               const audio = num(event.audioIndex);
               if (audio !== null && audio !== state.audioIndex) {
                 state.audioIndex = audio;
-                emit('audiotrackchange');
+                let handed = false;
+                if (pm && typeof pm.setAudioStreamIndex === 'function' && audioSwitchInPlace(audio)) {
+                  safely(function () {
+                    pm.setAudioStreamIndex(audio, player);
+                    handed = true;
+                  });
+                }
+                if (!handed) emit('audiotrackchange');
               }
               const subtitle = num(event.subtitleIndex);
               if (subtitle !== null && subtitle !== state.subtitleIndex) {
+                const before = state.subtitleIndex;
                 state.subtitleIndex = subtitle;
-                emit('subtitletrackchange');
+                let handed = false;
+                if (pm && typeof pm.setSubtitleStreamIndex === 'function') {
+                  let from = before;
+                  if (typeof pm.getSubtitleStreamIndex === 'function') {
+                    safely(function () {
+                      const theirs = num(pm.getSubtitleStreamIndex(player));
+                      from = theirs;
+                    });
+                  }
+                  if (subtitleSwitchInPlace(num(from), subtitle)) {
+                    safely(function () {
+                      pm.setSubtitleStreamIndex(subtitle, player);
+                      handed = true;
+                    });
+                  }
+                }
+                if (!handed) emit('subtitletrackchange');
               }
               break;
             }

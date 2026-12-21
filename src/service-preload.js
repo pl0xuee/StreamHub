@@ -45,6 +45,10 @@ try {
   // location unavailable this early on some about:/blank docs; treat as non-auth.
 }
 
+// Everything below is assembled into one script for the page's own world, as a list of patches
+// that each take the window to amend (see the end of the list for why only this frame's).
+const patches = [];
+
 // Stop advertising Dolby audio where the engine cannot actually decode it (see HIDE_DOLBY_AUDIO
 // in services.js). Every way a page can ask is answered the way Chrome on Linux answers: the MSE
 // and <video> type queries, the Media Capabilities query, and the EME configuration — a
@@ -52,29 +56,29 @@ try {
 // with no candidates is refused with the NotSupportedError the browser itself would give.
 // Everything else passes through untouched.
 if (identity && identity.hideDolbyAudio) {
-  webFrame.executeJavaScript(`(() => {
+  patches.push(`(win) => {
     const dolby = /\\b(ac-3|ec-3)\\b/i;
 
     // Each one only where the frame has it. This runs in every frame now, sandboxed and insecure
     // ones included, and EME in particular does not exist outside a secure context: wrapping a
     // method that is not there would make one appear, which a page could notice.
-    if (typeof MediaSource !== 'undefined') {
-      const isTypeSupported = MediaSource.isTypeSupported;
-      MediaSource.isTypeSupported = function (type) {
+    if (typeof win.MediaSource !== 'undefined') {
+      const isTypeSupported = win.MediaSource.isTypeSupported;
+      win.MediaSource.isTypeSupported = function (type) {
         return dolby.test(type) ? false : isTypeSupported.call(this, type);
       };
     }
 
-    const canPlayType = HTMLMediaElement.prototype.canPlayType;
-    HTMLMediaElement.prototype.canPlayType = function (type) {
+    const canPlayType = win.HTMLMediaElement.prototype.canPlayType;
+    win.HTMLMediaElement.prototype.canPlayType = function (type) {
       return dolby.test(type) ? '' : canPlayType.call(this, type);
     };
 
-    if (typeof MediaCapabilities !== 'undefined') {
-      const decodingInfo = MediaCapabilities.prototype.decodingInfo;
-      MediaCapabilities.prototype.decodingInfo = function (config) {
+    if (typeof win.MediaCapabilities !== 'undefined') {
+      const decodingInfo = win.MediaCapabilities.prototype.decodingInfo;
+      win.MediaCapabilities.prototype.decodingInfo = function (config) {
         if (config && config.audio && dolby.test(config.audio.contentType)) {
-          return Promise.resolve({
+          return win.Promise.resolve({
             supported: false, smooth: false, powerEfficient: false, configuration: config,
           });
         }
@@ -82,9 +86,9 @@ if (identity && identity.hideDolbyAudio) {
       };
     }
 
-    const requestAccess = Navigator.prototype.requestMediaKeySystemAccess;
+    const requestAccess = win.Navigator.prototype.requestMediaKeySystemAccess;
     if (typeof requestAccess === 'function') {
-      Navigator.prototype.requestMediaKeySystemAccess = function (keySystem, configs) {
+      win.Navigator.prototype.requestMediaKeySystemAccess = function (keySystem, configs) {
         const kept = Array.from(configs || []).filter((config) => {
           const audio = config && config.audioCapabilities;
           if (!audio || audio.length === 0) return true;
@@ -95,14 +99,14 @@ if (identity && identity.hideDolbyAudio) {
           return { ...config, audioCapabilities: audio.filter((c) => !dolby.test(c && c.contentType)) };
         });
         if (configs && configs.length && !kept.length) {
-          return Promise.reject(new DOMException(
+          return win.Promise.reject(new win.DOMException(
             'Unsupported keySystem or supportedConfigurations.', 'NotSupportedError',
           ));
         }
         return requestAccess.call(this, keySystem, kept);
       };
     }
-  })()`);
+  }`);
 }
 
 if (identity) {
@@ -111,8 +115,8 @@ if (identity) {
   if (isAuthHost) {
     // Firefox: real UA string, no Client Hints API, empty vendor. Overriding the getters in
     // the page's own world means Google's "secure browser" check reads Firefox, not Chromium.
-    webFrame.executeJavaScript(`(() => {
-      const def = (name, value) => Object.defineProperty(Navigator.prototype, name, {
+    patches.push(`(win) => {
+      const def = (name, value) => Object.defineProperty(win.Navigator.prototype, name, {
         get: () => value,
         configurable: true,
         enumerable: true,
@@ -120,7 +124,7 @@ if (identity) {
       def('userAgent', ${JSON.stringify(identity.firefoxUa)});
       def('userAgentData', undefined);
       def('vendor', '');
-    })()`);
+    }`);
   } else {
     // Chrome: the brand lists, full version and platform come from services.js, where the
     // Sec-CH-UA headers are built from the same values (views.js), so wire and JS cannot differ.
@@ -131,26 +135,31 @@ if (identity) {
     // one answers — whereas this leaves the browser's own object in place and changes only what
     // it says. The interface exists only in secure contexts, as in Chrome, so an http page or
     // frame (which has no navigator.userAgentData at all) is left exactly as it is.
-    webFrame.executeJavaScript(`(() => {
-      if (typeof NavigatorUAData === 'undefined') return;
-      const freeze = (list) => Object.freeze(list.map((b) => Object.freeze({ ...b })));
-      const brands = freeze(${JSON.stringify(identity.brands || [])});
-      const fullVersionList = ${JSON.stringify(identity.fullVersionList || [])};
+    //
+    // The values are parsed in the realm being patched (win.JSON), so a child frame's brand list
+    // is that frame's own Array and Objects, as the browser's would be, not ones from its parent.
+    patches.push(`(win) => {
+      if (typeof win.NavigatorUAData === 'undefined') return;
+      const data = (json) => win.JSON.parse(json);
+      const brands = win.Object.freeze(data(${JSON.stringify(JSON.stringify(identity.brands || []))})
+        .map((b) => win.Object.freeze(b)));
       const platform = ${JSON.stringify(identity.chPlatform)};
-      const low = () => ({ brands: brands.map((b) => ({ ...b })), mobile: false, platform });
+      const low = () => data(${JSON.stringify(JSON.stringify({
+        brands: identity.brands || [], mobile: false, platform: identity.chPlatform,
+      }))});
+      // Each answer fresh per call, so a page that edits what it was given edits only its copy.
       const high = {
-        architecture: ${JSON.stringify(identity.chArch)},
-        bitness: ${JSON.stringify(identity.chBitness)},
-        formFactors: ['Desktop'],
-        fullVersionList,
-        model: '',
-        platformVersion: ${JSON.stringify(identity.chPlatformVersion)},
-        uaFullVersion: ${JSON.stringify(identity.uaFullVersion || '')},
-        wow64: false,
+        architecture: () => ${JSON.stringify(identity.chArch)},
+        bitness: () => ${JSON.stringify(identity.chBitness)},
+        formFactors: () => data('["Desktop"]'),
+        fullVersionList: () => data(${JSON.stringify(JSON.stringify(identity.fullVersionList || []))}),
+        model: () => '',
+        platformVersion: () => ${JSON.stringify(identity.chPlatformVersion)},
+        uaFullVersion: () => ${JSON.stringify(identity.uaFullVersion || '')},
+        wow64: () => false,
       };
-      const clone = (v) => (Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? { ...x } : x)) : v);
 
-      const proto = NavigatorUAData.prototype;
+      const proto = win.NavigatorUAData.prototype;
       const getter = (name, get) => Object.defineProperty(proto, name, {
         get, configurable: true, enumerable: true,
       });
@@ -163,16 +172,16 @@ if (identity) {
           try {
             wanted = Array.from(hints);
           } catch (e) {
-            return Promise.reject(new TypeError(
+            return win.Promise.reject(new win.TypeError(
               "Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': " +
               'The provided value cannot be converted to a sequence.',
             ));
           }
           const out = low();
           for (const h of wanted) {
-            if (Object.prototype.hasOwnProperty.call(high, h)) out[h] = clone(high[h]);
+            if (Object.prototype.hasOwnProperty.call(high, h)) out[h] = high[h]();
           }
-          return Promise.resolve(out);
+          return win.Promise.resolve(out);
         },
         configurable: true, enumerable: true, writable: true,
       });
@@ -180,8 +189,67 @@ if (identity) {
         value: function toJSON() { return low(); },
         configurable: true, enumerable: true, writable: true,
       });
-    })()`);
+    }`);
   }
+}
+
+// The patches go into this frame's own realm only. Script-made same-origin iframes (about:blank, no
+// src) are fresh realms the preload never runs in, and they still answer with Electron's own brand
+// list. Reaching them would mean wrapping appendChild and every other DOM insertion method on every
+// page, plus Function.prototype.toString to hide that — a JS detour on every insert YouTube and
+// Netflix make, and far more page-world patching than the disguise is worth. Deliberately not done.
+if (patches.length) {
+  webFrame.executeJavaScript(`(() => {
+    const patches = [${patches.join(',\n')}];
+    for (const patch of patches) {
+      try { patch(window); } catch (e) {}
+    }
+  })()`);
+}
+
+// The pane's scrollbars, restyled to match the app (the rules and why are SCROLLBAR_RULES in
+// views.js). Done here, in this preload's isolated world, rather than injected into the page: the
+// two share the DOM, so the style sheet and the scroll listener work the same from either, but a
+// marker left in the page's own world is one more thing a site could read to tell this app from
+// Chrome. Once per document, which a preload is by nature, so no marker is needed at all.
+try {
+  const SCROLL_FLAG = '--streamhub-scrollbars=';
+  const scrollArg = process.argv.find((a) => a.startsWith(SCROLL_FLAG));
+  const scrollbars = scrollArg ? JSON.parse(scrollArg.slice(SCROLL_FLAG.length)) : null;
+  if (scrollbars && Array.isArray(scrollbars.rules) && scrollbars.attr) {
+    const { attr, rules } = scrollbars;
+    const install = () => {
+      const root = document.head || document.documentElement;
+      if (!root) return;
+      const style = document.createElement('style');
+      root.appendChild(style);
+      if (!style.sheet) return;
+      for (const rule of rules) {
+        try {
+          style.sheet.insertRule(rule, style.sheet.cssRules.length);
+        } catch {
+          // A rule this engine does not take; the others still stand.
+        }
+      }
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', install, { once: true });
+    } else {
+      install();
+    }
+    // Stamp whatever is scrolling; lift the stamp a beat after the motion stops — see the script
+    // form in views.js for why only an unstamped element is written to.
+    const stamps = new WeakMap();
+    window.addEventListener('scroll', (e) => {
+      const el = e.target === document ? document.documentElement : e.target;
+      if (!el || el.nodeType !== 1) return;
+      if (!el.hasAttribute(attr)) el.setAttribute(attr, '');
+      clearTimeout(stamps.get(el));
+      stamps.set(el, setTimeout(() => el.removeAttribute(attr), 1000));
+    }, { capture: true, passive: true });
+  }
+} catch {
+  // Malformed or missing: the stock scrollbars are no harm.
 }
 
 // Which site this renderer was showing, written into any minidump it leaves (see crashlog.js). Top

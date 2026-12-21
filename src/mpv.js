@@ -387,15 +387,37 @@ class Mpv extends EventEmitter {
     // Jellyfin's URLs carry the access token as a query parameter (api_key, or ApiKey in current
     // releases), and mpv prints the URL it failed to open. That would put a working credential
     // into the journal, so it is taken out on the way past.
-    const log = (d) => {
-      const text = String(d)
+    //
+    // A line at a time, not a pipe chunk at a time. Where a chunk ends is up to the kernel, not
+    // mpv, and one that ended inside "api_key=" left neither half matching the pattern — the whole
+    // token went to the journal — while one ending inside the token let its tail through. Each pipe
+    // keeps its own unfinished line, so stdout and stderr cannot splice into each other, and a run
+    // of output with no newline at all is let out once it is large rather than held without limit.
+    const log = (line) => {
+      const text = String(line)
         .replace(/([?&](?:api_key|apikey|X-Emby-Token)=)[^&\s]+/gi, '$1[redacted]')
         .trim();
       // eslint-disable-next-line no-console
       if (text) console.warn('[mpv]', text);
     };
-    this.proc.stdout.on('data', log);
-    this.proc.stderr.on('data', log);
+    const lineLogger = (stream) => {
+      let rest = '';
+      const flush = () => {
+        if (rest) log(rest);
+        rest = '';
+      };
+      stream.on('data', (d) => {
+        rest += String(d);
+        const lines = rest.split('\n');
+        rest = lines.pop();
+        lines.forEach(log);
+        if (rest.length > 65536) flush();
+      });
+      stream.on('end', flush);
+      stream.on('close', flush);
+    };
+    lineLogger(this.proc.stdout);
+    lineLogger(this.proc.stderr);
     this.proc.on('error', (err) => {
       // A binary that could not be started at all (ENOENT, EACCES) gets 'error' and never 'exit'.
       // Let go of it now, so connect() stops waiting on a process that does not exist; start()
@@ -410,6 +432,15 @@ class Mpv extends EventEmitter {
     this.proc.on('exit', (code) => {
       this.proc = null;
       this.failAllPending(new Error('mpv exited'));
+      // Take the socket file with it. mpv does not remove its own when it is killed or crashes, and
+      // a quit that did not come through stop() — mpv falling over, a key that still ends it —
+      // otherwise left a dead mpv-<pid>-<time>.sock behind for every one, which sweepOrphans will
+      // not touch while this app is still running. Taken out of the field before the removal is
+      // started, so a stop() finishing at the same moment and the next start() cannot both act on
+      // the same name.
+      const sock = this.socketPath;
+      this.socketPath = null;
+      if (sock) fs.rm(sock, { force: true }, () => {});
       this.emit('exit', code);
     });
 
@@ -461,8 +492,10 @@ class Mpv extends EventEmitter {
     return Promise.all(
       // Q quits and writes a resume file into the user's own mpv state, STOP and POWER end the
       // process, and closing mpv's own window (Wayland) does too — all of them read by the app as
-      // mpv going away — so they mean the same as Escape here.
-      ['ESC', 'q', 'Q', 'STOP', 'POWER', 'CLOSE_WIN'].map((key) =>
+      // mpv going away — so they mean the same as Escape here. So do Ctrl+W and Ctrl+C, which mpv
+      // also binds to quit: Ctrl+W is what anyone used to a browser presses to close something,
+      // and inside the film it killed mpv outright rather than leaving fullscreen or the film.
+      ['ESC', 'q', 'Q', 'STOP', 'POWER', 'CLOSE_WIN', 'ctrl+w', 'ctrl+c'].map((key) =>
         this.command('keybind', key, 'script-message streamhub-escape').catch(() => {}),
       ),
     );

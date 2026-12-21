@@ -348,11 +348,23 @@ function controllerJs(settings) {
     (document.head || root()).appendChild(style);
   }
 
+  // Held open from the moment the strip is entered, and released once the pointer leaves the
+  // header. The strip sits on top of the header's top edge, though, so a pointer that grazes it
+  // and carries on upward — to the grid controls, the title bar, another monitor — never enters
+  // the header and never fires the header's mouseleave; onPointerMove cannot help either, since
+  // the pointer is no longer over this document. The strip has to let go by itself then.
+  // Leaving the strip onto the header is the one exit that keeps it open; a null relatedTarget
+  // means the pointer left the window, which releases it like anything else.
   function ensurePeek() {
     if (!document.body || document.getElementById(CFG.peekId)) return;
     const peek = document.createElement('div');
     peek.id = CFG.peekId;
     peek.addEventListener('mouseenter', () => root().classList.add(CFG.peekClass));
+    peek.addEventListener('mouseleave', (e) => {
+      const to = e.relatedTarget;
+      if (to instanceof Element && to.closest(CFG.header)) return;
+      clearPeek();
+    });
     document.body.appendChild(peek);
   }
 

@@ -283,7 +283,7 @@ Honest caveats:
 
 A page that crashes is reloaded once on its own. If it crashes again within a minute, the pane
 shows a Reload button rather than loading it in a loop. Each crash is written to
-`~/.config/StreamHub/logs/crashes.log`, and a minidump to `~/.config/StreamHub/Crashpad/`. Both stay
+`~/.config/streamhub/logs/crashes.log`, and a minidump to `~/.config/streamhub/Crashpad/`. Both stay
 on your machine; nothing is uploaded. [docs/crash-debugging.md](docs/crash-debugging.md) explains
 how to read them and what to send in a bug report.
 
@@ -307,6 +307,7 @@ so an install on the Node 20 many distros still ship fails in a way that does no
 npm install     # downloads the castLabs ECS binary (bundles Widevine)
 npm start
 npm run check   # syntax-checks every source file and the scripts injected into pages
+                # (the mpv controls' Lua too, when luajit or luac is installed)
 npm run build   # -> dist/StreamHub.AppImage
 ```
 
