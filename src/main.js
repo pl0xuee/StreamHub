@@ -955,13 +955,40 @@ function createWindow() {
       delete saved.y;
     }
   }
+  // Keep the window within the available display area.
+  const targetDisplay =
+    saved.x !== undefined && saved.y !== undefined
+      ? screen.getDisplayMatching({
+          x: saved.x,
+          y: saved.y,
+          width: saved.width || 1280,
+          height: saved.height || 800,
+        })
+      : screen.getPrimaryDisplay();
+
+  const { width: availableWidth, height: availableHeight } =
+    targetDisplay.workArea;
+
+  const minWidth = Math.min(940, availableWidth);
+  const minHeight = Math.min(600, availableHeight);
+
+  const windowWidth = Math.max(
+    minWidth,
+    Math.min(saved.width || 1280, availableWidth),
+  );
+
+  const windowHeight = Math.max(
+    minHeight,
+    Math.min(saved.height || 800, availableHeight),
+  );
+
   baseWindow = new BaseWindow({
-    width: saved.width || 1280,
-    height: saved.height || 800,
+    width: windowWidth,
+    height: windowHeight,
     // x/y are absent on a first run; leaving them undefined lets the WM place the window.
     ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
-    minWidth: 940,
-    minHeight: 600,
+    minWidth,
+    minHeight,
     backgroundColor: '#0d1015',
     title: 'StreamHub',
     autoHideMenuBar: true,
@@ -974,7 +1001,12 @@ function createWindow() {
   // The zoom is settled before the window exists, so the first frame of the chrome is already at
   // the right size rather than jumping there. See applyDisplayScale.
   uiScale = displayScale.zoomFor(
-    { x: saved.x || 0, y: saved.y || 0, width: saved.width || 1280, height: saved.height || 800 },
+    {
+      x: saved.x ?? targetDisplay.workArea.x,
+      y: saved.y ?? targetDisplay.workArea.y,
+      width: windowWidth,
+      height: windowHeight,
+    },
     config.settings.displayScale,
   );
   uiZoom = uiScale.zoom;
