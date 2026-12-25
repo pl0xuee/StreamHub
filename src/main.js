@@ -23,6 +23,7 @@ const {
 const { autoUpdater } = require('electron-updater');
 
 const configStore = require('./config');
+const i18n = require('./i18n');
 const { normalizeServerUrl, needsWidevine, CHROME_UA } = require('./services');
 const { ViewManager, GRID_LAYOUTS } = require('./views');
 const { adblocker } = require('./adblock');
@@ -771,6 +772,10 @@ function statePayload() {
     gridFull: gridPanes.length >= MAX_GRID_PANES,
     // How large the app is drawn: the user's choice, and what that currently resolves to on the
     // monitor the window is on, so the sheet can say "Auto — 150%" rather than just "Auto".
+    language: config.settings.language,
+    resolvedLanguage: i18n.resolveLanguage(config.settings.language, app.getLocale()),
+    languages: i18n.languages,
+    translations: i18n.catalog(i18n.resolveLanguage(config.settings.language, app.getLocale())),
     displayScale: config.settings.displayScale,
     displayScaleChoices: displayScale.SCALE_CHOICES,
     displayScaleInfo: {
@@ -2540,6 +2545,13 @@ handleChrome('set-auto-hide-sidebar', (_e, on) => {
 
 // How large the app is drawn. Applied at once — it is zoom, not a device scale factor, so nothing
 // has to restart — and applyDisplayScale broadcasts what it settled on.
+handleChrome('set-language', (_e, value) => {
+  config.settings.language = i18n.cleanLanguage(value);
+  persist();
+  broadcast();
+  return config.settings.language;
+});
+
 handleChrome('set-display-scale', (_e, value) => {
   config.settings.displayScale = displayScale.cleanChoice(value);
   persist();

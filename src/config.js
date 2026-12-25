@@ -39,6 +39,7 @@ function defaultSettings() {
     enhance: defaultEnhance(),
     // How large to draw the app: 'auto' follows the monitor (see display-scale.js), or a fixed
     // factor the user picked.
+    language: 'auto',
     displayScale: 'auto',
     // Decode video on the GPU where the driver allows it. On by default: a streaming app spends
     // most of its life decoding video, and on the CPU a 4K VP9 or AV1 stream is a whole core. The
@@ -73,6 +74,7 @@ function cleanSettings(raw) {
     autoHideSidebar:
       s.autoHideSidebar !== undefined ? s.autoHideSidebar !== false : s.dimWhilePlaying !== false,
     enhance: cleanEnhance(s.enhance),
+    language: require('./i18n').cleanLanguage(s.language),
     displayScale: cleanDisplayScale(s.displayScale),
     softwareRendering: s.softwareRendering === true,
     hwDecode: s.hwDecode !== false,

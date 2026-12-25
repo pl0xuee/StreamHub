@@ -558,7 +558,7 @@ function openServiceMenu(svc, x, y, opener = null) {
 
   const globallyOn = Boolean(state.adblock && state.adblock.enabled);
   const onHere = adblockOnFor(svc.id);
-  menuAdblockEl.textContent = onHere ? 'Stop blocking ads here' : 'Block ads here';
+  menuAdblockEl.textContent = onHere ? t("Stop blocking ads here") : t("Block ads here");
   // With the blocker off globally there is nothing to turn on for one service, so say why
   // rather than offer a control that would do nothing.
   menuAdblockEl.disabled = !globallyOn;
@@ -580,7 +580,7 @@ function openServiceMenu(svc, x, y, opener = null) {
   const panes = state.gridMode ? panesFor(svc.id) : [];
   menuClosePaneEl.hidden = !panes.length;
   // Named by number, which is how the badges and the preview tiles name it too.
-  menuClosePaneEl.textContent = panes.length ? `Close pane ${panes[panes.length - 1].position}` : 'Close its pane';
+  menuClosePaneEl.textContent = panes.length ? `Close pane ${panes[panes.length - 1].position}` : t("Close its pane");
   const lastPane = (state.gridPanes || []).length < 2;
   menuClosePaneEl.disabled = lastPane;
   menuClosePaneEl.title = lastPane ? 'The last pane — turn grid view off to leave it' : '';
@@ -1291,16 +1291,16 @@ function setAdblockSub(text, isError) {
 }
 
 function renderAdblockCount(blocked) {
-  setAdblockSub(blocked > 0 ? `${blocked.toLocaleString()} requests blocked` : ADBLOCK_SUB, false);
+  setAdblockSub(blocked > 0 ? t('{n} requests blocked', { n: blocked.toLocaleString(state.resolvedLanguage || 'en') }) : t(ADBLOCK_SUB), false);
 }
 
 // How stale the rules are, which is the useful question — not the exact timestamp.
 function ageText(ms) {
-  if (!ms) return 'Age unknown';
+  if (!ms) return t("Age unknown");
   const days = Math.floor((Date.now() - ms) / 86400000);
-  if (days <= 0) return 'Updated today';
-  if (days === 1) return '1 day old';
-  return `${days} days old`;
+  if (days <= 0) return t("Updated today");
+  if (days === 1) return t("1 day old");
+  return t('{n} days old', { n: days });
 }
 
 // Set while a toggle or refresh is waiting on main. A state broadcast in that wait (a logo learned,
@@ -1313,7 +1313,7 @@ function renderAdblock(ab) {
   adblockEl.checked = ab.enabled;
   if (ab.error) setAdblockSub(`Filter list unavailable — ${ab.error}`, true);
   else if (ab.enabled) renderAdblockCount(ab.blocked);
-  else setAdblockSub(ADBLOCK_SUB, false);
+  else setAdblockSub(t(ADBLOCK_SUB), false);
 
   // The filter controls only mean anything once the engine is actually loaded.
   adblockExtraEl.hidden = !ab.enabled || !ab.ready;
@@ -1328,12 +1328,12 @@ function renderUpdate() {
   updateTitleEl.textContent = state.version ? `StreamHub v${state.version}` : 'StreamHub';
   if (updateBusy) return;
   const version = state.updateAvailable;
-  updateBtn.textContent = version ? `Update to v${version}` : 'Check for updates';
-  updateBtn.title = version ? `Install StreamHub v${version}` : 'Check for updates';
+  updateBtn.textContent = version ? `Update to v${version}` : t("Check for updates");
+  updateBtn.title = version ? `Install StreamHub v${version}` : t("Check for updates");
   updateBtn.classList.toggle('has-update', Boolean(version));
   updateSubEl.textContent = version
     ? `v${version} is available. Installing restarts StreamHub.`
-    : 'StreamHub looks for a new version in the background; nothing is downloaded until you say so.';
+    : t("StreamHub looks for a new version in the background; nothing is downloaded until you say so.");
 }
 
 // ---- Removed sheet ----
@@ -1512,7 +1512,34 @@ function renderRemoved(removed) {
 
 // Both sheets, rendered from the state the sidebar already has. Cheap enough to do on every
 // broadcast whether they are open or not, which keeps them from having to be woken up.
+const languageEl = document.getElementById('sel-language');
+languageEl.addEventListener('change', () => window.shell.setLanguage(languageEl.value));
+function t(key, params = {}) {
+  const value = (state.translations || {})[key] || key;
+  return value.replace(/\{(\w+)\}/g, (match, name) => Object.hasOwn(params, name) ? String(params[name]) : match);
+}
+function renderLanguage() {
+  const language = state.resolvedLanguage || 'en';
+  document.documentElement.lang = language;
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+    el.dir = language === 'ar' ? 'rtl' : 'ltr';
+  });
+  languageEl.setAttribute('aria-label', t('Language'));
+  const options = [['auto', t('Automatic (system language)')], ...(state.languages || ['en']).map((code) => [code, new Intl.DisplayNames([code], { type: 'language' }).of(code)])];
+  if (languageEl.dataset.locale !== language) {
+  languageEl.replaceChildren(...options.map(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }));
+  languageEl.dataset.locale = language;
+  }
+  languageEl.value = state.language || 'auto';
+}
 function renderSheets() {
+  renderLanguage();
   renderAdblock(state.adblock);
   theaterEl.checked = Boolean(state.enhance && state.enhance.theater);
   twitchTheaterEl.checked = Boolean(state.enhance && state.enhance.twitchTheater);
@@ -1528,8 +1555,8 @@ function renderSheets() {
   if (mpvSubEl) {
     if (mpvSubDefault === null) mpvSubDefault = mpvSubEl.textContent;
     mpvSubEl.textContent = hasMpv
-      ? mpvSubDefault
-      : 'mpv is not installed — Jellyfin plays in the browser player until it is';
+      ? t(mpvSubDefault)
+      : t("mpv is not installed — Jellyfin plays in the browser player until it is");
   }
   trayEl.checked = state.minimizeToTray === true;
   renderDisplayScale();
@@ -1537,8 +1564,8 @@ function renderSheets() {
   softwareRenderingSubEl.textContent =
     bootSoftwareRendering !== null &&
     softwareRenderingEl.checked !== bootSoftwareRendering
-      ? 'Restart StreamHub for this to take effect'
-      : SOFTWARE_RENDERING_DEFAULT_SUB;
+      ? t("Restart StreamHub for this to take effect")
+      : t(SOFTWARE_RENDERING_DEFAULT_SUB);
 
   hwDecodeEl.disabled = softwareRenderingEl.checked;
   smoothEl.disabled = softwareRenderingEl.checked;
@@ -1546,8 +1573,8 @@ function renderSheets() {
   if (bootHwDecode !== null) {
     hwDecodeSubEl.textContent =
       hwDecodeEl.checked !== bootHwDecode
-        ? 'Restart StreamHub for this to take effect'
-        : HWDECODE_DEFAULT_SUB;
+        ? t("Restart StreamHub for this to take effect")
+        : t(HWDECODE_DEFAULT_SUB);
   }
   // Only offered where it does anything: under XWayland. Anywhere else it would be a switch that
   // silently changes nothing.
@@ -1556,8 +1583,8 @@ function renderSheets() {
   if (bootSmoothPlayback !== null) {
     smoothSubEl.textContent =
       smoothEl.checked !== bootSmoothPlayback
-        ? 'Restart StreamHub for this to take effect'
-        : SMOOTH_DEFAULT_SUB;
+        ? t("Restart StreamHub for this to take effect")
+        : t(SMOOTH_DEFAULT_SUB);
   }
   // The way to do what those lines ask, offered only while one of them is asking it — and only if
   // the main process has the means (restartApp in preload.js). The smooth switch only counts where
@@ -1591,10 +1618,11 @@ function renderDisplayScale() {
     for (const value of want) {
       const opt = document.createElement('option');
       opt.value = value;
-      opt.textContent = value === 'auto' ? 'Auto' : percent(Number(value));
+      opt.textContent = value === 'auto' ? t("Auto") : percent(Number(value));
       scaleEl.appendChild(opt);
     }
   }
+  if (scaleEl.options[0]) scaleEl.options[0].textContent = t('Auto');
   scaleEl.value = want.includes(chosen) ? chosen : 'auto';
 
   const info = state.displayScaleInfo || {};
@@ -1738,7 +1766,7 @@ async function init() {
   adblockEl.addEventListener('change', async () => {
     const wanted = adblockEl.checked;
     adblockEl.disabled = true;
-    setAdblockSub(wanted ? 'Loading filter lists…' : ADBLOCK_SUB, false);
+    setAdblockSub(wanted ? 'Loading filter lists…' : t(ADBLOCK_SUB), false);
     adblockBusy = true;
     let ab;
     try {

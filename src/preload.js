@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('shell', {
   setGlassSidebar: (on) => ipcRenderer.invoke('set-glass-sidebar', on),
   setMpvPlayback: (on) => ipcRenderer.invoke('set-mpv-playback', on),
   // How large the app is drawn: 'auto' (follow the monitor) or a fixed factor. Applied at once.
+  setLanguage: (value) => ipcRenderer.invoke('set-language', value),
   setDisplayScale: (value) => ipcRenderer.invoke('set-display-scale', value),
   // Decode video on the GPU. A launch flag, so it takes effect on the next start.
   setSoftwareRendering: (on) =>
