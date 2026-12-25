@@ -1307,7 +1307,27 @@ function createWindow() {
   baseWindow.on('move', applyDisplayScaleSoon);
   baseWindow.on('resize', applyDisplayScaleSoon);
   const onDisplayChange = () => {
-    displayScale.refresh().then(applyDisplayScaleSoon);
+    if (!baseWindow || baseWindow.isDestroyed()) return;
+
+    const display = screen.getDisplayMatching(
+      baseWindow.getBounds(),
+    );
+    const { width, height } = display.workArea;
+
+    // Recalculate window constraints after display rotation
+    // or a change in the available desktop area.
+    baseWindow.setMinimumSize(
+      Math.min(940, width),
+      Math.min(600, height),
+    );
+
+    layoutSettled();
+
+    displayScale.refresh().then(() => {
+      if (!baseWindow || baseWindow.isDestroyed()) return;
+      applyDisplayScaleSoon();
+      layoutSettled();
+    });
   };
   screen.on('display-added', onDisplayChange);
   screen.on('display-removed', onDisplayChange);
