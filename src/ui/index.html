@@ -349,6 +349,14 @@
         <section class="settings-section">
           <h2>Playback</h2>
           <div class="settings">
+            <label class="setting" for="chk-software-rendering">
+              <input type="checkbox" id="chk-software-rendering" />
+              <span class="setting-text">
+                <span class="setting-title">Software rendering (compatibility mode)</span>
+                <span class="setting-sub" id="sub-software-rendering">Disables Electron hardware acceleration. Useful on devices with incomplete GPU drivers. Requires a restart.</span>
+              </span>
+            </label>
+
             <label class="setting" for="chk-hwdecode">
               <input type="checkbox" id="chk-hwdecode" />
               <span class="setting-text">

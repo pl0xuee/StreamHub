@@ -1261,6 +1261,10 @@ let mpvSubDefault = null; // the explanation the markup ships with, for when mpv
 const scaleEl = document.getElementById('sel-scale');
 const scaleSubEl = document.getElementById('scale-sub');
 const scaleNoteEl = document.getElementById('scale-note');
+const softwareRenderingEl = document.getElementById('chk-software-rendering');
+const softwareRenderingSubEl = document.getElementById('sub-software-rendering');
+const SOFTWARE_RENDERING_DEFAULT_SUB = softwareRenderingSubEl.textContent;
+let bootSoftwareRendering = null;
 const hwDecodeEl = document.getElementById('chk-hwdecode');
 const hwDecodeSubEl = document.getElementById('sub-hwdecode');
 const smoothRowEl = document.getElementById('row-smooth');
@@ -1529,6 +1533,15 @@ function renderSheets() {
   }
   trayEl.checked = state.minimizeToTray === true;
   renderDisplayScale();
+  softwareRenderingEl.checked = state.softwareRendering === true;
+  softwareRenderingSubEl.textContent =
+    bootSoftwareRendering !== null &&
+    softwareRenderingEl.checked !== bootSoftwareRendering
+      ? 'Restart StreamHub for this to take effect'
+      : SOFTWARE_RENDERING_DEFAULT_SUB;
+
+  hwDecodeEl.disabled = softwareRenderingEl.checked;
+  smoothEl.disabled = softwareRenderingEl.checked;
   hwDecodeEl.checked = state.hwDecode !== false;
   if (bootHwDecode !== null) {
     hwDecodeSubEl.textContent =
@@ -1550,6 +1563,8 @@ function renderSheets() {
   // the main process has the means (restartApp in preload.js). The smooth switch only counts where
   // its row is shown at all.
   const pending =
+    (bootSoftwareRendering !== null &&
+      softwareRenderingEl.checked !== bootSoftwareRendering) ||
     (bootHwDecode !== null && hwDecodeEl.checked !== bootHwDecode) ||
     (bootSmoothPlayback !== null && !smoothRowEl.hidden && smoothEl.checked !== bootSmoothPlayback);
   restartExtraEl.hidden = !pending || typeof window.shell.restartApp !== 'function';
@@ -1654,6 +1669,7 @@ async function init() {
   // after the sidebar's renderer is reloaded is the already-changed setting, and the restart prompt
   // would vanish with the change still unapplied. An older main without launchFlags: the old way.
   const launch = boot.launchFlags && typeof boot.launchFlags === 'object' ? boot.launchFlags : boot;
+  bootSoftwareRendering = launch.softwareRendering === true;
   bootHwDecode = launch.hwDecode !== false;
   bootSmoothPlayback = launch.smoothPlayback !== false;
   playing = Boolean(boot.playing);
@@ -1793,6 +1809,9 @@ async function init() {
   });
   // A launch flag, so nothing changes until the next start — say so on the row itself, where the
   // tick was just made, rather than leaving it looking like it did nothing.
+  softwareRenderingEl.addEventListener('change', () =>
+    window.shell.setSoftwareRendering(softwareRenderingEl.checked),
+  );
   hwDecodeEl.addEventListener('change', () => window.shell.setHwDecode(hwDecodeEl.checked));
   // Quits and starts again on the main process's side, past keep-running-in-tray: the user has
   // asked for a restart, not for the window to go to the tray.

@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld('shell', {
   // How large the app is drawn: 'auto' (follow the monitor) or a fixed factor. Applied at once.
   setDisplayScale: (value) => ipcRenderer.invoke('set-display-scale', value),
   // Decode video on the GPU. A launch flag, so it takes effect on the next start.
+  setSoftwareRendering: (on) =>
+    ipcRenderer.invoke('set-software-rendering', on),
   setHwDecode: (on) => ipcRenderer.invoke('set-hw-decode', on),
   // Stop waiting on XWayland's vsync. Also a launch flag.
   setSmoothPlayback: (on) => ipcRenderer.invoke('set-smooth-playback', on),

@@ -44,6 +44,7 @@ function defaultSettings() {
     // most of its life decoding video, and on the CPU a 4K VP9 or AV1 stream is a whole core. The
     // switch exists because a driver that gets it wrong shows green or black frames, and the way
     // out of that has to be one click rather than a reinstall.
+    softwareRendering: false,
     hwDecode: true,
     // Present frames without waiting on vsync, under XWayland only — see main.js for what it fixes
     // and what it costs. On by default because what it fixes is video dropping frames, and the
@@ -73,6 +74,7 @@ function cleanSettings(raw) {
       s.autoHideSidebar !== undefined ? s.autoHideSidebar !== false : s.dimWhilePlaying !== false,
     enhance: cleanEnhance(s.enhance),
     displayScale: cleanDisplayScale(s.displayScale),
+    softwareRendering: s.softwareRendering === true,
     hwDecode: s.hwDecode !== false,
     smoothPlayback: s.smoothPlayback !== false,
   };

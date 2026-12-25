@@ -138,6 +138,13 @@ let config = gotInstanceLock ? configStore.load() : { services: [], removed: [],
 // offers a restart while a switch differs from these; it used to work that out from the first
 // state its own page was sent, which after the sidebar's renderer crashed and was reloaded was the
 // already-changed setting — so the prompt vanished with the change still unapplied.
+const launchSoftwareRendering =
+  config.settings.softwareRendering === true;
+
+if (gotInstanceLock && launchSoftwareRendering) {
+  app.disableHardwareAcceleration();
+}
+
 const launchHwDecode = config.settings.hwDecode !== false;
 const launchSmoothPlayback = config.settings.smoothPlayback !== false;
 
@@ -148,7 +155,12 @@ const launchSmoothPlayback = config.settings.smoothPlayback !== false;
 // feature names are given because Chromium renamed it; the one this build does not know is
 // ignored. Widevine playback is unaffected either way — the CDM decodes what it decrypts itself.
 // The switch is in Settings, for the driver that gets it wrong.
-if (process.platform === 'linux' && gotInstanceLock && config.settings.hwDecode !== false) {
+if (
+  process.platform === 'linux' &&
+  gotInstanceLock &&
+  !launchSoftwareRendering &&
+  config.settings.hwDecode !== false
+) {
   const existing = app.commandLine.getSwitchValue('enable-features');
   const wanted = ['AcceleratedVideoDecodeLinuxGL', 'VaapiVideoDecodeLinuxGL', 'VaapiVideoDecoder'];
   const merged = (existing ? existing.split(',') : []).concat(wanted).filter(Boolean);
@@ -192,7 +204,11 @@ if (process.platform === 'linux' && gotInstanceLock) {
 // decoding it is a launch flag, so it is read from the config before ready and the switch in
 // Settings applies on the next start.
 const smoothPlaybackApplies = gotInstanceLock && displayScale.onXWayland();
-if (smoothPlaybackApplies && config.settings.smoothPlayback !== false) {
+if (
+  smoothPlaybackApplies &&
+  !launchSoftwareRendering &&
+  config.settings.smoothPlayback !== false
+) {
   app.commandLine.appendSwitch('disable-gpu-vsync');
 }
 
@@ -763,11 +779,16 @@ function statePayload() {
       monitor: uiScale.monitor || null,
       detectable: displayScale.canDetect(),
     },
+    softwareRendering: config.settings.softwareRendering === true,
     hwDecode: config.settings.hwDecode !== false,
     smoothPlayback: config.settings.smoothPlayback !== false,
     // What those two were when this process started (see launchHwDecode): the sheet compares the
     // switches against these to know whether a restart is still owed.
-    launchFlags: { hwDecode: launchHwDecode, smoothPlayback: launchSmoothPlayback },
+    launchFlags: {
+      softwareRendering: launchSoftwareRendering,
+      hwDecode: launchHwDecode,
+      smoothPlayback: launchSmoothPlayback,
+    },
     // The switch only means anything under XWayland, so the sheet hides it everywhere else.
     smoothPlaybackApplies,
     // Running without Chromium's sandbox (see sandboxOff); the sheet explains why and what fixes it.
@@ -1076,7 +1097,7 @@ function createWindow() {
   const player = new Player({
     baseWindow,
     // The same switch as Chromium's GPU decoding: a driver that gets one wrong gets both wrong.
-    hwdec: config.settings.hwDecode !== false,
+    hwdec: !launchSoftwareRendering && config.settings.hwDecode !== false,
     // Where the video belongs. Only interesting once the grid is tiling more than one thing: on
     // its own, the Jellyfin view already fills the content area, and null says exactly that.
     // Otherwise mpv would cover the whole window and hide the services beside it.
@@ -2529,6 +2550,13 @@ handleChrome('set-display-scale', (_e, value) => {
 
 // GPU video decoding is a Chromium command-line switch, set before the app is ready (see the top
 // of this file), so a change here only takes effect on the next launch. The sheet says so.
+handleChrome('set-software-rendering', (_e, on) => {
+  config.settings.softwareRendering = on === true;
+  persist();
+  broadcast();
+  return config.settings.softwareRendering;
+});
+
 handleChrome('set-hw-decode', (_e, on) => {
   config.settings.hwDecode = on === true;
   persist();
