@@ -242,3 +242,6 @@ code {
   border-radius: 4px;
   padding: 0 4px;
 }
+
+:root[dir="rtl"] body { direction: rtl; text-align: start; }
+:root[dir="rtl"] #address, :root[dir="rtl"] code { direction: ltr; unicode-bidi: isolate; }

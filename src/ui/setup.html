@@ -10,7 +10,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self';"
     />
-    <title>Set up</title>
+    <title data-i18n="Set up">Set up</title>
     <link rel="stylesheet" href="setup.css" />
   </head>
   <body>
@@ -28,7 +28,7 @@
       </p>
 
       <form id="form" novalidate>
-        <label class="field-label" for="address">Server address</label>
+        <label class="field-label" for="address" data-i18n="Server address">Server address</label>
         <div class="row">
           <input
             id="address"
@@ -40,13 +40,13 @@
             placeholder="192.168.1.10:8096"
             aria-describedby="status"
           />
-          <button id="connect" type="submit" class="primary">Connect</button>
+          <button id="connect" type="submit" class="primary" data-i18n="Connect">Connect</button>
         </div>
       </form>
 
       <p id="status" class="status" role="status" aria-live="polite"></p>
       <div class="ghost-row">
-        <button id="anyway" type="button" class="ghost" hidden>Use that address anyway</button>
+        <button id="anyway" type="button" class="ghost" hidden data-i18n="Use that address anyway">Use that address anyway</button>
         <!-- Changing the server only: the way out for someone who opened this to look, or by
              mistake. It puts the address back as it was, without checking it again. -->
         <button id="keep" type="button" class="ghost" hidden></button>

@@ -1521,7 +1521,8 @@ function t(key, params = {}) {
 function renderLanguage() {
   const language = state.resolvedLanguage || 'en';
   document.documentElement.lang = language;
-  document.querySelectorAll('[data-i18n]').forEach((el) => {
+  document.documentElement.dir = document.documentElement.lang === 'ar' ? 'rtl' : 'ltr';
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
     el.textContent = t(el.dataset.i18n);
     el.dir = language === 'ar' ? 'rtl' : 'ltr';
   });

@@ -1,3 +1,32 @@
+// i18n helper for offline.html (safe fallback to English key)
+let _i18nDict = {};
+function _t(key, vars = {}) {
+  let text = _i18nDict[key] || key;
+  for (const [k, v] of Object.entries(vars)) text = text.split(`{${k}}`).join(String(v));
+  return text;
+}
+function _applyI18n() {
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = _t(key);
+  });
+}
+function _renderOfflineCopy() {
+  _applyI18n();
+  if (crashed) {
+    document.getElementById('title').textContent = _t('{name} stopped working', { name: serviceName });
+    document.getElementById('lede').textContent = _t('The page crashed twice in a row, so it was not reloaded again on its own. Reload to go back to where you were.');
+    document.getElementById('retry').textContent = _t('Reload');
+  } else if (navigator.onLine) {
+    document.getElementById('title').textContent = _t("Can't reach {name} right now", { name: serviceName });
+    document.getElementById('lede').textContent = _t('The site did not answer. It may be down for a moment, or the address may have changed.');
+  } else {
+    document.getElementById('title').textContent = _t("You're offline");
+    document.getElementById('lede').textContent = _t("{name} will load as soon as you're connected again.", { name: serviceName });
+    document.getElementById('retry').textContent = _t('Try again');
+  }
+}
+
 // The page a service view shows when its site did not load — offline, or the server not
 // answering. views.js loads it with the service's name and colour and the address that was being
 // loaded; "Try again", or the connection coming back, goes straight back to that address — and
@@ -31,18 +60,17 @@ const crashed = params.get('reason') === 'crashed';
 // Offline is by far the common case, and it gets the calm wording. Online but still not loaded
 // means the site or server itself did not answer — a Jellyfin server that is switched off, say.
 if (crashed) {
-  document.getElementById('title').textContent = `${serviceName} stopped working`;
+  document.getElementById('title').textContent = _t('{name} stopped working', { name: serviceName });
   document.getElementById('lede').textContent =
-    'The page crashed twice in a row, so it was not reloaded again on its own. ' +
-    'Reload to go back to where you were.';
-  document.getElementById('retry').textContent = 'Reload';
+    _t('The page crashed twice in a row, so it was not reloaded again on its own. Reload to go back to where you were.');
+  document.getElementById('retry').textContent = _t('Reload');
 } else if (navigator.onLine) {
-  document.getElementById('title').textContent = `Can't reach ${serviceName} right now`;
+  document.getElementById('title').textContent = _t("Can't reach {name} right now", { name: serviceName });
   document.getElementById('lede').textContent =
-    'The site did not answer. It may be down for a moment, or the address may have changed.';
+    _t('The site did not answer. It may be down for a moment, or the address may have changed.');
 } else {
   document.getElementById('lede').textContent =
-    `${serviceName} will load as soon as you're connected again.`;
+    _t("{name} will load as soon as you're connected again.", { name: serviceName });
 }
 document.title = serviceName;
 
@@ -121,3 +149,20 @@ scheduleRetry();
 
 // The one thing on the page to do, so the keyboard starts on it rather than having to find it.
 if (!retryEl.disabled) retryEl.focus();
+
+// The language is supplied by the main process. No privileged bridge is needed.
+const supportedLanguages = ['en', 'it', 'fr', 'de', 'es', 'pt', 'pt-BR', 'nl', 'sv', 'el', 'pl', 'uk', 'ru', 'tr', 'ar', 'hi', 'zh-CN', 'zh-TW', 'ja', 'ko'];
+const requestedLanguage = params.get('language');
+const language = supportedLanguages.includes(requestedLanguage) ? requestedLanguage : 'en';
+document.documentElement.lang = language;
+document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
+fetch('../locales/' + language + '.json')
+  .then((response) => {
+    if (!response.ok) throw new Error('Locale unavailable');
+    return response.json();
+  })
+  .then((dict) => {
+    _i18nDict = dict;
+    _renderOfflineCopy();
+  })
+  .catch(() => _renderOfflineCopy());

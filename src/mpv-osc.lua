@@ -180,7 +180,10 @@ local FIT_ORDER = { 'labels', 'next_label', 'volume', 'playlist', 'chapters', 's
 -- from mpv 0.36, and the mpv a Debian or Ubuntu user gets from apt is older than that. There the
 -- property write failed without a word and the button and the up-next card simply never appeared.
 local NEXT_MESSAGE = 'streamhub-next-info'
-local NEXT_LABEL = 'Next episode'
+local i18n_opts = { next_episode = 'Next episode', next_prefix = 'Next' }
+local mp_options = require 'mp.options'
+mp_options.read_options(i18n_opts, 'streamhub_i18n')
+local NEXT_LABEL = i18n_opts.next_episode
 -- How long before the end the bar comes back on its own to say the next episode is about to start.
 -- Without it a film runs out and the next one begins with nothing on screen having said so.
 local NEXT_WARN = 30
@@ -1904,7 +1907,7 @@ local function draw(L)
     end
     local text = nil
     if button and hovered(button) then
-      text = 'Next  ·  ' .. ass_escape(L.next.title)
+      text = (i18n_opts.next_prefix or 'Next') .. '  ·  ' .. ass_escape(L.next.title)
     end
     if text then
       local cx = button and (button.x + button.w / 2) or (L.inner_x + L.inner_w * 0.5)

@@ -1,3 +1,28 @@
+// i18n helper for setup.html (safe fallback to English key)
+let _i18nDict = {};
+function _t(key, vars = {}) {
+  let text = _i18nDict[key] || key;
+  for (const [k, v] of Object.entries(vars)) text = text.split(`{${k}}`).join(String(v));
+  return text;
+}
+function _applyI18n() {
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = _t(key);
+  });
+}
+if (window.setup && typeof window.setup.getLocaleInfo === 'function') {
+  window.setup.getLocaleInfo().then((info) => {
+    if (!info) return;
+    _i18nDict = info.translations || {};
+    if (info.resolvedLanguage) document.documentElement.lang = info.resolvedLanguage;
+    if (info.dir) document.documentElement.dir = info.dir;
+    _applyI18n();
+    titleEl.textContent = _t('Where is your {name} server?', { name: serviceName });
+    document.title = _t('Set up {name}', { name: serviceName });
+  }).catch(() => {});
+}
+
 // The setup page's own script. It knows which service it is standing in for from the query
 // string views.js loaded it with, and does exactly two things through the `setup` bridge
 // (setup-preload.js): ask the main process whether a server answers at an address, and save the
@@ -24,8 +49,8 @@ const statusEl = document.getElementById('status');
 iconEl.textContent = serviceName.replace(/[^A-Za-z0-9]/g, '').slice(0, 1).toUpperCase() || '?';
 if (serviceColor) iconEl.style.background = serviceColor;
 markNameEl.textContent = serviceName;
-titleEl.textContent = `Where is your ${serviceName} server?`;
-document.title = `Set up ${serviceName}`;
+titleEl.textContent = _t('Where is your {name} server?', { name: serviceName });
+document.title = _t('Set up {name}', { name: serviceName });
 
 // Changing the server rather than setting it for the first time: offer the old address back,
 // selected, so a changed port is a few keystrokes instead of the whole thing again.
@@ -54,7 +79,7 @@ async function save(url) {
   checking = false;
   connectEl.disabled = false;
   syncKeep();
-  setStatus('StreamHub could not use that address. Check it and try again.', 'bad');
+  setStatus(_t('StreamHub could not use that address. Check it and try again.'), 'bad');
   inputEl.focus();
 }
 

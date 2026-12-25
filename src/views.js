@@ -889,7 +889,7 @@ class ViewManager {
       // offline page itself.
       view.__failedUrl = validatedURL;
       wc.loadFile(path.join(__dirname, 'ui', 'offline.html'), {
-        query: { name: service.name, color: service.color || '#5aa9c9', url: validatedURL },
+        query: { name: service.name, color: service.color || '#5aa9c9', url: validatedURL, language: this.getLanguage?.() || 'en' },
       });
     });
 
@@ -1011,6 +1011,7 @@ class ViewManager {
             color: service.color || '#5aa9c9',
             url: lastUrl,
             reason: 'crashed',
+            language: this.getLanguage?.() || 'en',
           },
         });
       }, 1000);

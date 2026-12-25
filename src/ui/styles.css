@@ -1673,3 +1673,10 @@ body.collapsed .services-empty {
     pointer-events: none;
   }
 }
+
+/* RTL & BiDi support */
+:root[dir="rtl"] body { direction: rtl; text-align: start; }
+:root[dir="rtl"] .sidebar { inset-inline-start: 0; inset-inline-end: auto; }
+:root[dir="rtl"] .topbar, :root[dir="rtl"] .settings-panel, :root[dir="rtl"] .popover { direction: rtl; }
+:root[dir="rtl"] input[type="url"], :root[dir="rtl"] code { direction: ltr; unicode-bidi: isolate; }
+:root[dir="rtl"] .media-controls, :root[dir="rtl"] .player-controls { direction: ltr; }

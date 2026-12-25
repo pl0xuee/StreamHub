@@ -276,10 +276,11 @@ class Mpv extends EventEmitter {
   // cases that genuinely need to differ from the defaults: a harness running without a window
   // (--vo=null), and any per-machine tuning a later setting might expose. It is not a general
   // pass-through for user input — nothing reaches it from a web view.
-  constructor({ wid, binary, extraArgs, hwdec } = {}) {
+  constructor({ wid, binary, extraArgs, hwdec, i18n } = {}) {
     super();
     this.wid = wid;
     this.hwdec = hwdec;
+    this.i18n = i18n || {};
     this.binary = binary || resolveBinary();
     this.extraArgs = Array.isArray(extraArgs) ? extraArgs : [];
     this.proc = null;
@@ -358,10 +359,12 @@ class Mpv extends EventEmitter {
     const osc = oscScriptPath();
     this.ownControls = Boolean(osc);
     if (osc) {
+      const oscI18nNext = (this.i18n && this.i18n.nextEpisode) || 'Next episode';
+      const oscI18nPrefix = (this.i18n && this.i18n.nextPrefix) || 'Next';
       args.push(
         '--no-osc',
         `--script=${osc}`,
-        `--script-opts=streamhub-clock=${clockPreference()}`,
+        `--script-opts=streamhub-clock=${clockPreference()},streamhub_i18n-next_episode=${oscI18nNext},streamhub_i18n-next_prefix=${oscI18nPrefix}`,
       );
     } else {
       // mpv's OSC draws a title bar with minimise/maximise/close buttons whenever it believes it

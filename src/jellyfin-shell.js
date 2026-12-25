@@ -677,7 +677,7 @@ function jellyfinShellJs(options) {
     // back this same object so the event wiring stays in one place however many times the manager
     // decides to build one.
     const player = {
-      name: 'MPV Video Player',
+      name: (typeof window !== 'undefined' && window.__streamhubI18n && window.__streamhubI18n['MPV Video Player']) || 'MPV Video Player',
       id: 'mpvvideoplayer',
       type: 'mediaplayer',
       priority: config.playerPriority,

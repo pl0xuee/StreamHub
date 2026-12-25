@@ -24,6 +24,34 @@ const { autoUpdater } = require('electron-updater');
 
 const configStore = require('./config');
 const i18n = require('./i18n');
+function t(key, vars = {}) {
+  const lang = i18n.resolveLanguage(config?.settings?.language, app.getLocale());
+  const dict = i18n.catalog(lang);
+  let text = dict[key] || i18n.catalog('en')[key] || key;
+  for (const [k, v] of Object.entries(vars)) text = text.split(`{${k}}`).join(String(v));
+  return text;
+}
+function fromTrustedAppPage(event) {
+  const sender = event && event.sender;
+  if (!sender || sender.isDestroyed()) return false;
+  if (!event.senderFrame || event.senderFrame !== sender.mainFrame) return false;
+
+  try {
+    const { pathToFileURL } = require('node:url');
+    const path = require('node:path');
+    const url = new URL(event.senderFrame.url);
+    url.search = '';
+    url.hash = '';
+
+    const allowed = ['index.html', 'setup.html', 'offline.html'].map(
+      (name) => pathToFileURL(path.join(__dirname, 'ui', name)).href
+    );
+
+    return allowed.includes(url.href);
+  } catch {
+    return false;
+  }
+}
 const { normalizeServerUrl, needsWidevine, CHROME_UA } = require('./services');
 const { ViewManager, GRID_LAYOUTS } = require('./views');
 const { adblocker } = require('./adblock');
@@ -870,12 +898,12 @@ async function warnWidevineIfNeeded(service) {
   widevineWarned = true;
   const r = await dialog.showMessageBox(uiParent(), {
     type: 'warning',
-    message: 'Protected video may not play',
+    message: t('Protected video may not play'),
     detail:
       'The Widevine module could not be downloaded or verified when StreamHub started, so ' +
       `${service.name} may refuse to play. Restarting the app downloads it again.\n\n` +
       String(widevineError),
-    buttons: ['Restart now', 'Later'],
+    buttons: [t('Restart now'), t('Later')],
     defaultId: 0,
     cancelId: 1,
   });
@@ -1088,6 +1116,7 @@ function createWindow() {
   chromeView.webContents.loadFile(path.join(__dirname, 'ui', 'index.html'));
 
   viewManager = new ViewManager(baseWindow, Math.round(SIDEBAR_WIDTH * uiZoom));
+  viewManager.getLanguage = () => i18n.resolveLanguage(config.settings.language, app.getLocale());
   viewManager.setZoom(uiZoom);
   // Playing/stopping drives both the display-sleep inhibitor and the system media controls.
   // Two things can be playing now — a site's own <video>, and mpv — and they report separately,
@@ -1101,6 +1130,10 @@ function createWindow() {
 
   const player = new Player({
     baseWindow,
+    getI18n: () => ({
+      nextEpisode: t('Next episode'),
+      nextPrefix: t('Next'),
+    }),
     // The same switch as Chromium's GPU decoding: a driver that gets one wrong gets both wrong.
     hwdec: !launchSoftwareRendering && config.settings.hwDecode !== false,
     // Where the video belongs. Only interesting once the grid is tiling more than one thing: on
@@ -1822,10 +1855,10 @@ ipcMain.on('jellyfin-shell-source', (event) => {
     event.returnValue = null;
     return;
   }
-  if (jellyfinShellSource === null) {
-    jellyfinShellSource = jellyfinShellJs({ deviceName: os.hostname(), appVersion: APP_VERSION });
-  }
-  event.returnValue = jellyfinShellSource;
+  const resolvedLang = i18n.resolveLanguage(config?.settings?.language, app.getLocale());
+  const jfI18n = JSON.stringify({ 'MPV Video Player': t('MPV Video Player') });
+  const baseShell = jellyfinShellSource === null ? (jellyfinShellSource = jellyfinShellJs({ deviceName: os.hostname(), appVersion: APP_VERSION })) : jellyfinShellSource;
+  event.returnValue = `window.__streamhubI18n = ${jfI18n};\n${baseShell}`;
 });
 
 ipcMain.handle('jellyfin-player', async (event, method, payload) => {
@@ -2498,11 +2531,11 @@ handleChrome('clear-service-data', async (_e, serviceId) => {
   if (!service) return false;
   const r = await dialog.showMessageBox(baseWindow, {
     type: 'warning',
-    message: `Sign out of ${service.name}?`,
+    message: t('Sign out of {name}?', { name: service.name }),
     detail:
       `This clears ${service.name}'s cookies, storage and cache, so you will be signed out ` +
       'and it may ask you to verify this device again next time. Nothing else is affected.',
-    buttons: ['Sign out', 'Cancel'],
+    buttons: [t('Sign out'), t('Cancel')],
     defaultId: 1,
     cancelId: 1,
   });
@@ -2807,9 +2840,9 @@ async function downloadAndInstall(info) {
   if (process.platform === 'win32') {
     const r = await dialog.showMessageBox(uiParent(), {
       type: 'info',
-      message: `StreamHub v${info.version} is ready`,
-      detail: 'Restart now to finish updating?',
-      buttons: ['Restart now', 'Later'],
+      message: t('StreamHub v{version} is ready', { version: info.version }),
+      detail: t('Restart now to finish updating?'),
+      buttons: [t('Restart now'), t('Later')],
       defaultId: 0,
       cancelId: 1,
     });
@@ -2824,14 +2857,14 @@ async function downloadAndInstall(info) {
   const renamed = appImageWillBeRenamed();
   const r = await dialog.showMessageBox(uiParent(), {
     type: 'info',
-    message: `StreamHub v${info.version} is ready`,
+    message: t('StreamHub v{version} is ready', { version: info.version }),
     detail: renamed
       ? 'Restart now to finish updating?\n\nThis update also drops the version number from ' +
         `the AppImage's filename (it becomes "StreamHub.AppImage"), so shortcuts and pinned ` +
         'icons will need pointing at it one last time. From then on the file keeps its name ' +
         'and path, and updates will no longer break them.'
       : 'Restart now to finish updating?',
-    buttons: ['Restart now', 'Later'],
+    buttons: [t('Restart now'), t('Later')],
     defaultId: 0,
     cancelId: 1,
   });
@@ -2886,11 +2919,11 @@ async function checkForUpdatesInteractive() {
       if (newer) {
         const r = await dialog.showMessageBox(uiParent(), {
           type: 'info',
-          message: `Update available: v${latest.version}`,
+          message: t('Update available: v{version}', { version: latest.version }),
           detail:
             `You're on v${current}. This copy of StreamHub can't update itself, so the new ` +
             'build has to be downloaded manually.\n\nOpen the download page?',
-          buttons: ['Download', 'Later'],
+          buttons: [t('Download'), t('Later')],
           defaultId: 0,
           cancelId: 1,
         });
@@ -2899,8 +2932,8 @@ async function checkForUpdatesInteractive() {
       }
       dialog.showMessageBox(uiParent(), {
         type: 'info',
-        message: "You're up to date",
-        detail: `StreamHub v${current} is the latest version.`,
+        message: t("You're up to date"),
+        detail: t('StreamHub v{version} is the latest version.', { version: current }),
       });
       return { hasUpdate: false, latest: latest.version, current };
     }
@@ -2913,17 +2946,17 @@ async function checkForUpdatesInteractive() {
     if (!newer) {
       dialog.showMessageBox(uiParent(), {
         type: 'info',
-        message: "You're up to date",
-        detail: `StreamHub v${current} is the latest version.`,
+        message: t("You're up to date"),
+        detail: t('StreamHub v{version} is the latest version.', { version: current }),
       });
       return { hasUpdate: false, latest, current };
     }
 
     const r = await dialog.showMessageBox(uiParent(), {
       type: 'info',
-      message: `Update available: v${latest}`,
-      detail: `You're on v${current}. Download and install it now?`,
-      buttons: ['Install', 'Later'],
+      message: t('Update available: v{version}', { version: latest }),
+      detail: t("You're on v{current}. Download and install it now?", { current }),
+      buttons: [t('Install'), t('Later')],
       defaultId: 0,
       cancelId: 1,
     });
@@ -2937,9 +2970,9 @@ async function checkForUpdatesInteractive() {
     // metadata, flaky network) — offer the browser download instead.
     const r = await dialog.showMessageBox(uiParent(), {
       type: 'error',
-      message: 'Update failed',
-      detail: `${message}\n\nOpen the download page instead?`,
-      buttons: ['Open download page', 'Close'],
+      message: t('Update failed'),
+      detail: t('{message}\n\nOpen the download page instead?', { message }),
+      buttons: [t('Open download page'), t('Close')],
       defaultId: 0,
       cancelId: 1,
     });
@@ -3101,4 +3134,16 @@ app.on('will-quit', () => {
     jellyfinPlayer.destroy().catch(() => {});
     jellyfinPlayer = null;
   }
+});
+
+ipcMain.handle('get-locale-info', (event) => {
+  if (!fromTrustedAppPage(event)) return null;
+  const resolved = i18n.resolveLanguage(config?.settings?.language, app.getLocale());
+  return {
+    language: config?.settings?.language || 'auto',
+    resolvedLanguage: resolved,
+    dir: i18n.direction(resolved),
+    languages: i18n.languages,
+    translations: i18n.catalog(resolved),
+  };
 });

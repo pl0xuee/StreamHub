@@ -112,10 +112,11 @@ class Player extends EventEmitter {
    * be drawn over mpv, so the video starts where that ends; that is what leaves the sidebar
    * reachable while a film plays.
    */
-  constructor({ baseWindow, paneBounds, insetLeft, hwdec }) {
+  constructor({ baseWindow, paneBounds, insetLeft, hwdec, getI18n }) {
     super();
     this.baseWindow = baseWindow;
     this.hwdec = hwdec !== false;
+    this.getI18n = typeof getI18n === 'function' ? getI18n : () => ({});
     this.paneBounds = typeof paneBounds === 'function' ? paneBounds : () => null;
     this.insetLeft = typeof insetLeft === 'function' ? insetLeft : () => 0;
     // Why the video is off screen while still loaded, if it is: something the app has to show
@@ -741,8 +742,8 @@ class Player extends EventEmitter {
 
     if (!this.mpv) {
       const mpv = this.embedded
-        ? new Mpv({ wid: this.wid, hwdec: this.hwdec })
-        : new Mpv({ hwdec: this.hwdec, extraArgs: ['--fullscreen=yes'] });
+        ? new Mpv({ wid: this.wid, hwdec: this.hwdec, i18n: this.getI18n() })
+        : new Mpv({ hwdec: this.hwdec, i18n: this.getI18n(), extraArgs: ['--fullscreen=yes'] });
       this.mpv = mpv;
       this.wireMpv();
       this.starting = mpv.start();

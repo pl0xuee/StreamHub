@@ -17,4 +17,6 @@ contextBridge.exposeInMainWorld('setup', {
   // Save the address against the service and open it. This view is replaced as a result, so
   // nothing after the call runs on a page that is still on screen.
   save: (serviceId, url) => ipcRenderer.invoke('set-server-url', serviceId, url),
+  // Fetch resolved locale info and translations for built-in setup/offline pages.
+  getLocaleInfo: () => ipcRenderer.invoke('get-locale-info'),
 });
