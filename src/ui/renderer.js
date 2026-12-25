@@ -898,6 +898,21 @@ const LEAVE_GRACE_MS = 180;
 // and off again, which is not a thing anyone thinks to do. Long enough to read the list and pick
 // something, short enough that a window you have gone quiet on ends up showing the picture.
 const IDLE_STOW_MS = 4000;
+const TOUCH_STOW_MS = 8000;
+let lastTouchAt = -Infinity;
+
+function touchActive() {
+  return performance.now() - lastTouchAt < TOUCH_STOW_MS;
+}
+
+function touchPeek(event) {
+  if (event.pointerType !== 'touch' &&
+      event.pointerType !== 'pen') return;
+
+  lastTouchAt = performance.now();
+  holdPeek();
+  stowSoon(TOUCH_STOW_MS);
+}
 
 // Declared here because chromeRegion() below has to know about them, and it is defined before
 // either has anything to say. See the sheet and palette sections further down.
@@ -996,6 +1011,10 @@ function stowSoon(delay) {
 // Not while the pointer is on the sidebar: a menu or sheet closing there is not the pointer
 // leaving, and nothing but a mousemove would cancel a stow the pointer is resting under.
 function releasePeek() {
+  if (touchActive()) {
+    stowSoon(TOUCH_STOW_MS);
+    return;
+  }
   if (sidebarEl.matches(':hover')) return;
   stowSoon(LEAVE_GRACE_MS);
 }
@@ -1835,6 +1854,11 @@ async function init() {
   // Reaching for the strip holds the sidebar in; leaving it lets go. Entering the sidebar itself
   // counts as reaching too — the strip sits underneath it, so a pointer that arrives while the
   // sidebar is already sliding in would otherwise never cross the strip at all.
+  edgeStripEl.addEventListener('pointerdown', touchPeek);
+  sidebarEl.addEventListener('pointerdown', touchPeek);
+  sidebarEl.addEventListener('pointerup', touchPeek);
+  sidebarEl.addEventListener('pointercancel', touchPeek);
+
   edgeStripEl.addEventListener('mouseenter', holdPeek);
   sidebarEl.addEventListener('mouseenter', holdPeek);
   sidebarEl.addEventListener('mouseleave', releasePeek);

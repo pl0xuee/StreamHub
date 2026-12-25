@@ -1607,3 +1607,69 @@ body.collapsed .services-empty {
   text-align: center;
   margin-top: 40px;
 }
+
+/* ---- Touchscreen accessibility ---- */
+@media (any-pointer: coarse) {
+  #btn-collapse {
+    width: 40px;
+    height: 44px;
+  }
+
+  .brand {
+    min-height: 44px;
+  }
+
+  .toolbar button {
+    min-height: 44px;
+  }
+
+  .grid-layout button,
+  .sheet-close,
+  .context-item,
+  .pill-btn,
+  .list-actions button,
+  #btn-settings {
+    min-height: 44px;
+  }
+
+  #service-list > li {
+    min-height: 44px;
+  }
+
+  .setting {
+    min-height: 48px;
+  }
+
+  .services,
+  .sheet-body {
+    touch-action: pan-y;
+  }
+
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* ---- Touchscreen sidebar reveal handle ---- */
+@media (any-pointer: coarse) {
+  .edge-strip {
+    touch-action: manipulation;
+  }
+
+  body.stowed:not(.peeking) .edge-strip::before {
+    content: "\203A";
+    position: absolute;
+    top: 50%;
+    left: 0;
+    transform: translateY(-50%);
+    width: var(--peek-width);
+    height: 64px;
+    display: grid;
+    place-items: center;
+    background: rgba(25, 30, 40, 0.9);
+    color: #fff;
+    font-size: 24px;
+    border-radius: 0 8px 8px 0;
+    pointer-events: none;
+  }
+}
