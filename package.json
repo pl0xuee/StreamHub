@@ -1,6 +1,6 @@
 {
   "name": "streamhub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A desktop wrapper that hosts the official streaming websites (Netflix, Prime Video, Disney+, HBO Max, Hulu, YouTube) behind one unified UI. Playback stays on each service's own site using its own DRM.",
   "main": "src/main.js",
   "desktopName": "streamhub.desktop",
