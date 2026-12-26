@@ -1,0 +1,18 @@
+{
+  "{n} requests blocked on {name}": {
+    "one": "{n} request blocked on {name}",
+    "other": "{n} requests blocked on {name}"
+  },
+  "{n} requests blocked": {
+    "one": "{n} request blocked",
+    "other": "{n} requests blocked"
+  },
+  "{n} services": {
+    "one": "{n} service",
+    "other": "{n} services"
+  },
+  "{n} days old": {
+    "one": "{n} day old",
+    "other": "{n} days old"
+  }
+}

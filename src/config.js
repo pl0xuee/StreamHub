@@ -9,6 +9,7 @@ const { app } = require('electron');
 const { DEFAULT_SERVICES } = require('./services');
 const { defaultEnhance, cleanEnhance } = require('./enhance');
 const { cleanChoice: cleanDisplayScale } = require('./display-scale');
+const { cleanLanguage } = require('./i18n');
 
 function configPath() {
   return path.join(app.getPath('userData'), 'services.json');
@@ -45,6 +46,12 @@ function defaultSettings() {
     // switch exists because a driver that gets it wrong shows green or black frames, and the way
     // out of that has to be one click rather than a reinstall.
     hwDecode: true,
+    // Draw everything on the processor instead of the graphics card. Off by default, since it costs
+    // speed everywhere; it is for a machine whose graphics driver cannot draw the app at all well.
+    softwareRendering: false,
+    // The app's own language: 'auto' (the system's) or one of the codes in i18n.js. The sites keep
+    // whatever language each of them is set to.
+    language: 'auto',
     // Present frames without waiting on vsync, under XWayland only — see main.js for what it fixes
     // and what it costs. On by default because what it fixes is video dropping frames, and the
     // streaming sites answering that by lowering the picture quality; the switch is there for a
@@ -74,6 +81,8 @@ function cleanSettings(raw) {
     enhance: cleanEnhance(s.enhance),
     displayScale: cleanDisplayScale(s.displayScale),
     hwDecode: s.hwDecode !== false,
+    softwareRendering: s.softwareRendering === true,
+    language: cleanLanguage(s.language),
     smoothPlayback: s.smoothPlayback !== false,
   };
 }
@@ -88,8 +97,8 @@ function cleanWindow(raw) {
   const w = raw && typeof raw === 'object' ? raw : {};
   const num = (v, min) => (Number.isFinite(v) && v >= min ? Math.round(v) : undefined);
   const out = {
-    width: num(w.width, 940) || 1280,
-    height: num(w.height, 600) || 800,
+    width: num(w.width, 320) || 1280,
+    height: num(w.height, 240) || 800,
     maximized: w.maximized === true,
   };
   // Only carry a position if both halves are there — half a position is not a position.

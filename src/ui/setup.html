@@ -10,17 +10,17 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self';"
     />
-    <title>Set up</title>
+    <title translate="no">Set up</title>
     <link rel="stylesheet" href="setup.css" />
   </head>
   <body>
     <main class="card">
       <div class="mark">
-        <span class="icon" id="icon">J</span>
-        <span class="mark-name" id="mark-name">Jellyfin</span>
+        <span class="icon" id="icon" translate="no">J</span>
+        <span class="mark-name" id="mark-name" translate="no">Jellyfin</span>
       </div>
 
-      <h1 id="title">Where is your Jellyfin server?</h1>
+      <h1 id="title" translate="no">Where is your Jellyfin server?</h1>
       <p class="lede" id="lede">
         Jellyfin is your own server, so there is no address to ship with the app. Give it the one
         you would type into a browser — StreamHub loads the web player from there and keeps you
@@ -38,6 +38,7 @@
             autocomplete="off"
             autocapitalize="off"
             placeholder="192.168.1.10:8096"
+            dir="ltr"
             aria-describedby="status"
           />
           <button id="connect" type="submit" class="primary">Connect</button>
@@ -54,21 +55,22 @@
 
       <ul class="notes">
         <li>
-          On your own network it is usually <code>http://&lt;ip&gt;:8096</code> — the same address
+          On your own network it is usually <code translate="no">http://&lt;ip&gt;:8096</code> — the same address
           the Jellyfin app on your phone or TV uses.
         </li>
         <li>
-          A path is fine (<code>https://media.example.com/jellyfin</code>), and anything the
+          A path is fine (<code translate="no">https://media.example.com/jellyfin</code>), and anything the
           browser added after it is trimmed for you.
         </li>
         <li>
           HTTPS with a self-signed certificate will not load — over the local network use plain
-          <code>http</code>, or give the server a real certificate.
+          <code translate="no">http</code>, or give the server a real certificate.
         </li>
         <li>Getting it wrong costs nothing: right-click Jellyfin in the sidebar to change it.</li>
       </ul>
     </main>
 
+    <script src="translate.js"></script>
     <script src="setup.js"></script>
   </body>
 </html>

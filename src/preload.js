@@ -2,6 +2,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // Minimal, safe bridge exposed to the sidebar UI only (not to the streaming sites).
 contextBridge.exposeInMainWorld('shell', {
+  // The language to speak and its strings, { lang, dir, strings }. Asked for synchronously, once,
+  // while the page loads: anything later would show it in English first.
+  language: ipcRenderer.sendSync('ui-language'),
+  setLanguage: (value) => ipcRenderer.invoke('set-language', value),
+  onLanguage: (cb) => ipcRenderer.on('language', (_e, language) => cb(language)),
   getConfig: () => ipcRenderer.invoke('get-config'),
   switchService: (id) => ipcRenderer.send('switch-service', id),
   // Multi-view grid: toggle the mode, and (while on) add a pane for a service or close one by
@@ -59,6 +64,8 @@ contextBridge.exposeInMainWorld('shell', {
   setDisplayScale: (value) => ipcRenderer.invoke('set-display-scale', value),
   // Decode video on the GPU. A launch flag, so it takes effect on the next start.
   setHwDecode: (on) => ipcRenderer.invoke('set-hw-decode', on),
+  // Draw without the graphics card at all. Also a launch flag.
+  setSoftwareRendering: (on) => ipcRenderer.invoke('set-software-rendering', on),
   // Stop waiting on XWayland's vsync. Also a launch flag.
   setSmoothPlayback: (on) => ipcRenderer.invoke('set-smooth-playback', on),
   // Ctrl+, from the app menu and Ctrl+K from inside a service view: both are keystrokes the

@@ -10,9 +10,10 @@
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
     "start": "electron .",
-    "check": "node build/check-shell.js",
+    "check": "node build/check-shell.js && node build/check-locales.js",
     "stage:mpv": "bash build/stage-mpv.sh",
     "build": "electron-builder --linux AppImage",
+    "build:arm64": "electron-builder --linux AppImage --arm64 -c.appImage.artifactName=StreamHub-arm64.AppImage",
     "build:pacman": "electron-builder --linux pacman",
     "build:win": "electron-builder --win nsis"
   },

@@ -14,6 +14,11 @@ fork that bundles the licensed Widevine CDM (vanilla Electron cannot play these 
 Grab the latest `StreamHub.AppImage` from
 [Releases](https://github.com/pl0xuee/StreamHub/releases).
 
+**On ARM64** (a Raspberry Pi 5, an ARM laptop) take `StreamHub-arm64.AppImage` instead. It is
+**untested**: nobody on the project has the hardware, and whether protected services such as
+Netflix play on it is not known. If you try it, please say how it went in an
+[issue](https://github.com/pl0xuee/StreamHub/issues).
+
 Since v0.7.0 it no longer needs FUSE 2 (`libfuse2`). The AppImage carries its own FUSE
 library and only needs `fusermount3`, which current distros ship by default (package `fuse3`).
 
@@ -92,6 +97,11 @@ No FUSE at all, e.g. in a container? `APPIMAGE_EXTRACT_AND_RUN=1 ./StreamHub.App
   screen at 150% beside a 1440p one at 100%, say) the app asks what the monitor is set to and
   follows the window from one to the next. Or pick a fixed size in Settings — see
   [Display scaling](#display-scaling).
+- **Works by touch, and on small or upright screens.** Tap or swipe the left edge for the sidebar,
+  hold a service for its menu. The window opens no larger than the screen it is on.
+- **Speaks 20 languages**, the system's by default, or pick one in Settings. This is StreamHub's
+  own text; each site keeps the language you set there. The translations are machine-made and
+  corrections are welcome — see [Translations](#translations).
 - **Video decoded on the graphics card**, where the driver allows it, so a 4K stream is not a
   CPU core for the length of a film. Switchable in Settings.
 - **Settings** (sidebar gear, or `Ctrl+,`) — a panel over the page rather than a second window:
@@ -235,6 +245,11 @@ three quarters of one core).
 If a video ever comes out green, black or torn, that is the driver: turn the setting off and
 restart. It is a launch flag, so a change takes effect on the next start.
 
+If it is the app itself that comes out garbled, or crashes as it draws, **Draw without the
+graphics card** in Settings keeps Chromium off it altogether. Everything is slower, so it is only
+for a machine that needs it. Too garbled to reach Settings? Start it once with
+`./StreamHub.AppImage --disable-gpu` and switch it on from there.
+
 ## Smooth video under XWayland
 
 This only applies when the app is started on X11 on a Wayland desktop (see the mpv note above),
@@ -305,8 +320,10 @@ so an install on the Node 20 many distros still ship fails in a way that does no
 npm install     # downloads the castLabs ECS binary (bundles Widevine)
 npm start
 npm run check   # syntax-checks every source file and the scripts injected into pages
-                # (the mpv controls' Lua too, when luajit or luac is installed)
+                # (the mpv controls' Lua too, when luajit or luac is installed),
+                # and that every translation is complete
 npm run build   # -> dist/StreamHub.AppImage
+npm run build:arm64   # -> dist/StreamHub-arm64.AppImage; run it on an ARM64 machine
 ```
 
 To ship mpv inside the AppImage, run `npm run stage:mpv` before `npm run build`; see
@@ -322,6 +339,16 @@ A service whose address is the user's own server instead carries `selfHosted: tr
 `url`. Its view then loads [`src/ui/setup.html`](src/ui/setup.html) — the only page in the app
 served to a service view, and the only one given a bridge ([`src/setup-preload.js`](src/setup-preload.js))
 — until an address is saved, at which point the view is rebuilt on the real server.
+
+### Translations
+
+Each language is one file in [`src/locales/`](src/locales), from the English text to its
+translation. To correct one, edit the right-hand side and keep anything in `{braces}` as it is.
+After changing or adding English text, `node build/check-locales.js --missing de` prints what
+German still needs; `npm run check` fails until every language has it. A new language also needs a
+line in `LANGUAGES` in [`src/i18n.js`](src/i18n.js).
+
+The language support began with [@bambyx01's pull request](https://github.com/pl0xuee/StreamHub/pull/1).
 
 ## Legal
 

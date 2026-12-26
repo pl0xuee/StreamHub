@@ -3,9 +3,12 @@
 // (setup-preload.js): ask the main process whether a server answers at an address, and save the
 // one the user settles on. Nothing here talks to the network itself.
 
+const { t, translatePage } = createTranslator(window.setup && window.setup.language);
+translatePage();
+
 const params = new URLSearchParams(location.search);
 const serviceId = params.get('service') || '';
-const serviceName = params.get('name') || 'your server';
+const serviceName = params.get('name') || 'Jellyfin';
 const serviceColor = params.get('color') || '';
 const previousUrl = params.get('prev') || '';
 
@@ -24,8 +27,8 @@ const statusEl = document.getElementById('status');
 iconEl.textContent = serviceName.replace(/[^A-Za-z0-9]/g, '').slice(0, 1).toUpperCase() || '?';
 if (serviceColor) iconEl.style.background = serviceColor;
 markNameEl.textContent = serviceName;
-titleEl.textContent = `Where is your ${serviceName} server?`;
-document.title = `Set up ${serviceName}`;
+titleEl.textContent = t('Where is your {name} server?', { name: serviceName });
+document.title = t('Set up {name}', { name: serviceName });
 
 // Changing the server rather than setting it for the first time: offer the old address back,
 // selected, so a changed port is a few keystrokes instead of the whole thing again.
@@ -54,7 +57,7 @@ async function save(url) {
   checking = false;
   connectEl.disabled = false;
   syncKeep();
-  setStatus('StreamHub could not use that address. Check it and try again.', 'bad');
+  setStatus(t('StreamHub could not use that address. Check it and try again.'), 'bad');
   inputEl.focus();
 }
 
@@ -69,7 +72,7 @@ function setStatus(text, kind) {
 if (!window.setup) {
   connectEl.disabled = true;
   inputEl.disabled = true;
-  setStatus('This page is not connected to the app.', 'bad');
+  setStatus(t('This page is not connected to the app.'), 'bad');
 }
 
 formEl.addEventListener('submit', async (e) => {
@@ -77,7 +80,7 @@ formEl.addEventListener('submit', async (e) => {
   if (checking || !window.setup) return;
   const typed = inputEl.value.trim();
   if (!typed) {
-    setStatus('Type the address your server answers on.', 'bad');
+    setStatus(t('Type the address your server answers on.'), 'bad');
     inputEl.focus();
     return;
   }
@@ -87,7 +90,7 @@ formEl.addEventListener('submit', async (e) => {
   anywayEl.hidden = true;
   keepEl.hidden = true;
   unverified = '';
-  setStatus('Looking for a server there…', 'busy');
+  setStatus(t('Looking for a server there…'), 'busy');
 
   let result = null;
   try {
@@ -99,7 +102,13 @@ formEl.addEventListener('submit', async (e) => {
   if (result && result.ok) {
     // Show what was found before the page goes: the view is rebuilt on the server the moment
     // this saves, and being told which server it reached is the confirmation that it is yours.
-    setStatus(`Found ${result.name} — Jellyfin ${result.version}. Opening it…`, 'good');
+    setStatus(
+      t('Found {name} — Jellyfin {version}. Opening it…', {
+        name: result.name,
+        version: result.version,
+      }),
+      'good',
+    );
     inputEl.value = result.url;
     await save(result.url);
     return;
@@ -108,7 +117,7 @@ formEl.addEventListener('submit', async (e) => {
   checking = false;
   connectEl.disabled = false;
   syncKeep();
-  setStatus((result && result.error) || 'Could not reach that address.', 'bad');
+  setStatus((result && result.error) || t('Could not reach that address.'), 'bad');
   // A server can be perfectly reachable and still not answer the check — behind an auth proxy,
   // or an older version. Let the user overrule us, as long as what they typed was an address
   // at all (a null url means it could not even be read as one).
@@ -123,7 +132,7 @@ formEl.addEventListener('submit', async (e) => {
 // it all over again, and sit through the check failing if it happened to be down just then. That
 // address was accepted once already; it goes straight back without being asked about again.
 if (previousUrl && window.setup) {
-  keepEl.textContent = `Keep ${previousUrl}`;
+  keepEl.textContent = t('Keep {url}', { url: previousUrl });
   keepEl.hidden = false;
 }
 
@@ -133,7 +142,7 @@ keepEl.addEventListener('click', () => {
   connectEl.disabled = true;
   anywayEl.hidden = true;
   keepEl.hidden = true;
-  setStatus(`Going back to ${previousUrl}…`, 'busy');
+  setStatus(t('Going back to {url}…', { url: previousUrl }), 'busy');
   save(previousUrl);
 });
 
@@ -142,7 +151,7 @@ anywayEl.addEventListener('click', () => {
   checking = true;
   connectEl.disabled = true;
   anywayEl.hidden = true;
-  setStatus(`Opening ${unverified}…`, 'busy');
+  setStatus(t('Opening {url}…', { url: unverified }), 'busy');
   save(unverified);
 });
 

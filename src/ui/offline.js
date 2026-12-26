@@ -4,7 +4,17 @@
 // when the connection was never the problem, it goes back on its own every so often to look.
 
 const params = new URLSearchParams(location.search);
-const serviceName = params.get('name') || 'This service';
+// Its words come in the address too: this page has no bridge to ask over (see i18n.js).
+let language = null;
+try {
+  language = JSON.parse(params.get('language'));
+} catch {
+  language = null; // English, then
+}
+const { t, translatePage } = createTranslator(language);
+translatePage();
+
+const serviceName = params.get('name') || t('This service');
 const serviceColor = params.get('color') || '';
 const rawUrl = params.get('url') || '';
 
@@ -31,18 +41,26 @@ const crashed = params.get('reason') === 'crashed';
 // Offline is by far the common case, and it gets the calm wording. Online but still not loaded
 // means the site or server itself did not answer — a Jellyfin server that is switched off, say.
 if (crashed) {
-  document.getElementById('title').textContent = `${serviceName} stopped working`;
-  document.getElementById('lede').textContent =
+  document.getElementById('title').textContent = t('{name} stopped working', {
+    name: serviceName,
+  });
+  document.getElementById('lede').textContent = t(
     'The page crashed twice in a row, so it was not reloaded again on its own. ' +
-    'Reload to go back to where you were.';
-  document.getElementById('retry').textContent = 'Reload';
+      'Reload to go back to where you were.',
+  );
+  document.getElementById('retry').textContent = t('Reload');
 } else if (navigator.onLine) {
-  document.getElementById('title').textContent = `Can't reach ${serviceName} right now`;
-  document.getElementById('lede').textContent =
-    'The site did not answer. It may be down for a moment, or the address may have changed.';
+  document.getElementById('title').textContent = t("Can't reach {name} right now", {
+    name: serviceName,
+  });
+  document.getElementById('lede').textContent = t(
+    'The site did not answer. It may be down for a moment, or the address may have changed.',
+  );
 } else {
-  document.getElementById('lede').textContent =
-    `${serviceName} will load as soon as you're connected again.`;
+  document.getElementById('lede').textContent = t(
+    "{name} will load as soon as you're connected again.",
+    { name: serviceName },
+  );
 }
 document.title = serviceName;
 

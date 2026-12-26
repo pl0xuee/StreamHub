@@ -242,3 +242,10 @@ code {
   border-radius: 4px;
   padding: 0 4px;
 }
+
+/* Addresses read left to right in every language. */
+[dir="rtl"] code,
+[dir="rtl"] #address {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

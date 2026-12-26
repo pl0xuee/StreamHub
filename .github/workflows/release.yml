@@ -39,6 +39,13 @@ jobs:
           - os: ubuntu-latest
             name: linux
             build: npm run build -- --publish never
+          # Built on an ARM machine, since npm install fetches the Electron for the machine it runs
+          # on. It has its own update metadata (latest-linux-arm64.yml), which is the one
+          # electron-updater asks for there. Nobody on the project has the hardware, so the release
+          # notes call it untested; the start-up check below is all it has been through.
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
+            build: npm run build:arm64 -- --publish never
           # Windows is PARKED until castLabs approves the EVS account for production VMP signing.
           # Everything works up to that gate (build, EVS auth, upload); castLabs currently returns
           # "Binary signature denied" because real streaming services require a production signature
@@ -113,6 +120,22 @@ jobs:
       - name: Build
         run: ${{ matrix.build }}
 
+      # Does it start at all? Only for ARM, where no one has run it before it goes out. The packed app,
+      # not the AppImage, so FUSE does not come into it; `--no-sandbox` because the runner restricts
+      # user namespaces. It has started when its sidebar has saved a first services.json.
+      - name: Start the packed app (ARM)
+        if: matrix.name == 'linux-arm64'
+        run: |
+          sudo apt-get install -y -qq xvfb dbus
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+          mkdir -p "$XDG_CONFIG_HOME"
+          xvfb-run -a dbus-run-session -- timeout 60 \
+            dist/linux-arm64-unpacked/streamhub --no-sandbox --disable-gpu > app.log 2>&1 || code=$?
+          cat app.log
+          # 124 is `timeout` ending an app that was still running, which is the good ending.
+          [ "${code:-0}" = 124 ] || { echo "::error::the app stopped by itself (${code:-0})"; exit 1; }
+          test -s "$XDG_CONFIG_HOME/streamhub/services.json"
+
       # Just the release assets — the installer(s) and update metadata — never the unpacked app
       # directories electron-builder also leaves in dist/. if-no-files-found: warn, not error,
       # because each OS only produces its own subset (no .exe on Linux, no .AppImage on Windows).
@@ -155,11 +178,12 @@ jobs:
 
       # `if: always()` above lets one OS publish when the other fails, but with nothing built at all
       # it would publish an empty release — and the in-app updater reads the latest release, so
-      # every installed copy would start failing its update check. Stop here instead.
+      # every installed copy would start failing its update check. Stop here instead. The x64 build
+      # is the one they nearly all run, so it is the one that must be there.
       - name: Require something to publish
         run: |
-          if ! ls artifacts/latest*.yml >/dev/null 2>&1; then
-            echo "::error::No build produced update metadata; refusing to publish an empty release."
+          if [ ! -f artifacts/latest-linux.yml ]; then
+            echo "::error::The Linux x64 build is missing; refusing to publish a release its users cannot update to."
             exit 1
           fi
 
@@ -216,6 +240,10 @@ jobs:
             ./StreamHub.AppImage
             ```
 
+            On an ARM machine (a Raspberry Pi 5, an ARM laptop) take `StreamHub-arm64.AppImage`
+            instead. **It is untested**: nobody on the project has the hardware, and whether
+            protected services such as Netflix play on it is not known. Reports are welcome.
+
             DRM services are limited by software Widevine on Linux: Netflix reaches 1080p
             (bitrate-capped), most others ~720p. YouTube/Twitch and other non-DRM services can
             go higher.
@@ -225,7 +253,7 @@ jobs:
             ---
 
             ${{ steps.changelog.outputs.notes }}
-          # latest.yml / latest-linux.yml are what the in-app updater reads to discover a new
+          # The latest*.yml files (one per platform) are what the in-app updater reads to discover a new
           # version and verify its checksum. (The AppImage embeds its block map, so it has no
           # separate .blockmap file; the Windows installer ships one.)
           files: |

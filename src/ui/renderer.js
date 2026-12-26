@@ -3,6 +3,9 @@
 // list lives in the main process (persisted to their userData); the sidebar just
 // reflects the state it is sent and reports user actions back.
 
+const { t, tn, use, restore, translatePage, number } = createTranslator(window.shell.language);
+translatePage(); // before anything below fills in the parts of it that change
+
 const listEl = document.getElementById('service-list');
 const removedCountEl = document.getElementById('removed-count');
 const settingsBtn = document.getElementById('btn-settings');
@@ -129,13 +132,13 @@ function paintShield(shield, svc) {
   shield.removeAttribute('title');
   if (adblockOnFor(svc.id) && blocked > 0) {
     shield.textContent = blocked > 999 ? `${Math.floor(blocked / 1000)}k` : String(blocked);
-    shield.title = `${blocked.toLocaleString()} requests blocked on ${svc.name}`;
+    shield.title = tn('{n} requests blocked on {name}', blocked, { name: svc.name });
   } else if (state.adblock && state.adblock.enabled && !adblockOnFor(svc.id)) {
     // Blocking is on everywhere else but deliberately off here — say so, or the user will
     // wonder why this one service is full of ads.
     shield.textContent = '⊘';
     shield.classList.add('off');
-    shield.title = `Ad blocking is off for ${svc.name}`;
+    shield.title = t('Ad blocking is off for {name}', { name: svc.name });
   }
 }
 
@@ -168,9 +171,16 @@ function makeServiceEl(svc) {
   // include the occupied pane numbers so tooltips stay informative even in the rail.
   if (state.gridMode) {
     const pos = panesFor(svc.id).map((p) => p.position);
-    const panesNote = pos.length ? ` (pane ${pos.join(', ')})` : '';
-    const actionNote = state.gridFull ? ' — grid full' : ' — click to add a pane';
-    li.title = `${svc.name}${panesNote}${actionNote}`;
+    const params = { name: svc.name, panes: pos.join(', ') };
+    if (state.gridFull) {
+      li.title = pos.length
+        ? t('{name} (pane {panes}) — grid full', params)
+        : t('{name} — grid full', params);
+    } else {
+      li.title = pos.length
+        ? t('{name} (pane {panes}) — click to add a pane', params)
+        : t('{name} — click to add a pane', params);
+    }
   } else {
     li.title = svc.name;
   }
@@ -189,7 +199,7 @@ function makeServiceEl(svc) {
 
   const del = document.createElement('button');
   del.className = 'del';
-  del.title = `Remove ${svc.name}`;
+  del.title = t('Remove {name}', { name: svc.name });
   del.setAttribute('aria-label', del.title);
   // A mouse affordance only. It sits inside a row that is itself a button, and a control nested in
   // a control is one a screen reader may flatten into the row's name or never reach — so it is not
@@ -197,6 +207,9 @@ function makeServiceEl(svc) {
   del.tabIndex = -1;
   del.appendChild(svgIcon('close'));
   del.addEventListener('click', (e) => {
+    // It only shows itself to a pointer that can hover. A finger landing on it was aiming at the
+    // row, so let the row have it; a long press opens the menu, and Remove is in there.
+    if (e.pointerType === 'touch') return;
     e.stopPropagation();
     window.shell.removeService(svc.id);
   });
@@ -228,8 +241,8 @@ function makeServiceEl(svc) {
       // the keyboard's way to it.
       num.tabIndex = -1;
       num.title = last
-        ? 'The last pane — turn grid view off to leave it'
-        : `Close pane ${pane.position} (${svc.name})`;
+        ? t('The last pane — turn grid view off to leave it')
+        : t('Close pane {n} ({name})', { n: pane.position, name: svc.name });
       num.addEventListener('click', (e) => {
         e.stopPropagation(); // or the row's own handler would add a pane right back
         window.shell.removeGridPane(pane.paneId);
@@ -278,8 +291,14 @@ function makeServiceEl(svc) {
       openServiceMenu(svc, e.clientX, e.clientY);
     }
   });
+  holdForMenu(li, svc);
 
-  li.addEventListener('dragstart', () => {
+  li.addEventListener('dragstart', (e) => {
+    // A held finger has already been given the menu.
+    if (touched && !menuEl.hidden) {
+      e.preventDefault();
+      return;
+    }
     dragging = true;
     dropped = false;
     holdPeek();
@@ -367,12 +386,12 @@ function renderGridPreview() {
     tile.dataset.paneId = pane.paneId;
     tile.draggable = true;
     brand(tile, svc);
-    tile.title = `Pane ${i + 1}: ${svc.name} — drag to move it`;
+    tile.title = t('Pane {n}: {name} — drag to move it', { n: i + 1, name: svc.name });
     // Reachable from the keyboard too: Alt and the arrows move it, Delete closes it. Named for a
     // screen reader, which would otherwise hear a number and an initial.
     tile.tabIndex = 0;
     tile.setAttribute('role', 'button');
-    tile.setAttribute('aria-label', `Pane ${i + 1}: ${svc.name}`);
+    tile.setAttribute('aria-label', t('Pane {n}: {name}', { n: i + 1, name: svc.name }));
     tile.setAttribute(
       'aria-keyshortcuts',
       panes.length < 2 ? 'Alt+ArrowLeft Alt+ArrowRight' : 'Alt+ArrowLeft Alt+ArrowRight Delete',
@@ -391,7 +410,7 @@ function renderGridPreview() {
     const close = document.createElement('button');
     close.className = 'pane-close';
     close.appendChild(svgIcon('close'));
-    close.title = `Close pane ${i + 1} (${svc.name})`;
+    close.title = t('Close pane {n} ({name})', { n: i + 1, name: svc.name });
     close.setAttribute('aria-label', close.title);
     close.hidden = panes.length < 2;
     close.tabIndex = -1; // inside the tile, which is the stop; Delete on it does the same
@@ -551,6 +570,46 @@ function closeServiceMenu() {
   if (opener && opener.isConnected) opener.focus({ preventScroll: true });
 }
 
+// A finger held still on a row is the right click it has no button for. Timed here rather than left
+// to the contextmenu event, which not every touch setup sends on Linux; where it does arrive as
+// well, it only puts the same menu in the same place.
+const HOLD_MS = 500;
+const HOLD_SLOP = 10;
+function holdForMenu(li, svc) {
+  let timer = null;
+  let from = null;
+  let opened = false;
+  const cancel = () => clearTimeout(timer);
+  li.addEventListener(
+    'touchstart',
+    (e) => {
+      cancel();
+      opened = false;
+      if (e.touches.length !== 1 || e.target.closest('button')) return;
+      from = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      timer = setTimeout(() => {
+        opened = true;
+        openServiceMenu(svc, from.x, from.y);
+      }, HOLD_MS);
+    },
+    { passive: true },
+  );
+  li.addEventListener(
+    'touchmove',
+    (e) => {
+      const at = e.touches[0];
+      if (from && Math.hypot(at.clientX - from.x, at.clientY - from.y) > HOLD_SLOP) cancel();
+    },
+    { passive: true },
+  );
+  li.addEventListener('touchcancel', cancel);
+  li.addEventListener('touchend', (e) => {
+    cancel();
+    // Or the click made of this touch would open the service and close the menu.
+    if (opened) e.preventDefault();
+  });
+}
+
 function openServiceMenu(svc, x, y, opener = null) {
   menuServiceId = svc.id;
   menuTitleEl.textContent = svc.name;
@@ -558,11 +617,11 @@ function openServiceMenu(svc, x, y, opener = null) {
 
   const globallyOn = Boolean(state.adblock && state.adblock.enabled);
   const onHere = adblockOnFor(svc.id);
-  menuAdblockEl.textContent = onHere ? 'Stop blocking ads here' : 'Block ads here';
+  menuAdblockEl.textContent = onHere ? t('Stop blocking ads here') : t('Block ads here');
   // With the blocker off globally there is nothing to turn on for one service, so say why
   // rather than offer a control that would do nothing.
   menuAdblockEl.disabled = !globallyOn;
-  menuAdblockEl.title = globallyOn ? '' : 'Turn the ad blocker on first';
+  menuAdblockEl.title = globallyOn ? '' : t('Turn the ad blocker on first');
 
   // Only a self-hosted service has an address the user chose, and so one they can change. Which
   // server it is currently on is worth saying here — it is nowhere else in the UI.
@@ -572,19 +631,21 @@ function openServiceMenu(svc, x, y, opener = null) {
   // it for a question that would appear nowhere.
   const noRoom = state.gridMode && state.gridFull && !panesFor(svc.id).length;
   menuServerEl.disabled = noRoom;
-  if (noRoom) menuServerEl.title = 'Close a pane first — the grid is full';
-  else menuServerEl.title = svc.url ? `Currently ${svc.url}` : '';
+  if (noRoom) menuServerEl.title = t('Close a pane first — the grid is full');
+  else menuServerEl.title = svc.url ? t('Currently {url}', { url: svc.url }) : '';
 
   // Grid mode only, on a service that holds a pane. Its last pane is the grid's last pane when
   // nothing else is tiled, and that one stays — the same rule the badges and tiles follow.
   const panes = state.gridMode ? panesFor(svc.id) : [];
   menuClosePaneEl.hidden = !panes.length;
   // Named by number, which is how the badges and the preview tiles name it too.
-  menuClosePaneEl.textContent = panes.length ? `Close pane ${panes[panes.length - 1].position}` : 'Close its pane';
+  menuClosePaneEl.textContent = panes.length
+    ? t('Close pane {n}', { n: panes[panes.length - 1].position })
+    : t('Close its pane');
   const lastPane = (state.gridPanes || []).length < 2;
   menuClosePaneEl.disabled = lastPane;
-  menuClosePaneEl.title = lastPane ? 'The last pane — turn grid view off to leave it' : '';
-  menuRemoveEl.textContent = `Remove ${svc.name} from list`;
+  menuClosePaneEl.title = lastPane ? t('The last pane — turn grid view off to leave it') : '';
+  menuRemoveEl.textContent = t('Remove {name} from list', { name: svc.name });
 
   menuEl.hidden = false;
   document.body.classList.add('menu-open');
@@ -772,7 +833,9 @@ function renderServices() {
     const empty = document.createElement('li');
     empty.className = 'services-empty';
     empty.setAttribute('role', 'note');
-    empty.textContent = 'No services. Open Removed below to restore one, or to add a site of your own.';
+    empty.textContent = t(
+      'No services. Open Removed below to restore one, or to add a site of your own.',
+    );
     listEl.appendChild(empty);
   }
   if (focusId) {
@@ -800,7 +863,7 @@ function afterDrag() {
 function setCollapsed(collapsed) {
   document.body.classList.toggle('collapsed', Boolean(collapsed));
   const btn = document.getElementById('btn-collapse');
-  const name = collapsed ? 'Show sidebar' : 'Hide sidebar';
+  const name = collapsed ? t('Show sidebar') : t('Hide sidebar');
   // The key in the tooltip, where a mouse user will find it; the name stays the bare action, and
   // the key is declared to assistive tech by aria-keyshortcuts in index.html.
   btn.title = `${name} (Ctrl+Shift+B)`;
@@ -813,10 +876,14 @@ function setCollapsed(collapsed) {
 function renderUpdateBadge() {
   const version = state.updateAvailable;
   settingsBtn.classList.toggle('has-update', Boolean(version));
-  settingsBtn.title = version ? `Settings — update to v${version} available` : 'Settings';
+  settingsBtn.title = version
+    ? t('Settings — update to v{version} available', { version })
+    : t('Settings');
   // The title above never reaches a screen reader on the expanded sidebar — the visible word
   // "Settings" is the button's name there, and outranks it — so the news rides in the name itself.
-  settingsNoteEl.textContent = version ? `, update to v${version} available` : '';
+  settingsNoteEl.textContent = version
+    ? `, ${t('update to v{version} available', { version })}`
+    : '';
   // The gear's label is dropped in the collapsed rail, so mark the body too: that lets the
   // rail put the dot on the version instead, rather than leaving the update unmentioned
   // until the sidebar is opened again.
@@ -829,17 +896,18 @@ function renderGridToggle() {
   const on = Boolean(state.gridMode);
   gridBtn.classList.toggle('active', on);
   gridBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  gridBtn.title = on
-    ? 'Grid view on — click a service to add a pane, a number to close one (Ctrl+Shift+G)'
-    : 'Grid view — watch up to 4 at once (Ctrl+Shift+G)';
+  const gridTitle = on
+    ? t('Grid view on — click a service to add a pane, a number to close one')
+    : t('Grid view — watch up to 4 at once');
+  gridBtn.title = `${gridTitle} (Ctrl+Shift+G)`;
   document.body.classList.toggle('grid-mode', on);
   // With four panes tiled there is nothing more to add, so the rows stop reading as add targets
   // and the hint says why — better than clicks that silently do nothing.
   const full = on && Boolean(state.gridFull);
   document.body.classList.toggle('grid-full', full);
   document.getElementById('grid-hint').textContent = full
-    ? 'All four panes are in use. Close one to add another.'
-    : 'Click a service to add a pane. Drag a tile, or Alt and the arrows, to move it.';
+    ? t('All four panes are in use. Close one to add another.')
+    : t('Click a service to add a pane. Drag a tile, or Alt and the arrows, to move it.');
 
   // Mark the arrangement in use. With a single pane there is nothing to arrange, so the choice is
   // disabled rather than hidden — it keeps the sidebar from reflowing as panes come and go.
@@ -850,7 +918,7 @@ function renderGridToggle() {
     btn.setAttribute('aria-pressed', chosen ? 'true' : 'false');
     btn.disabled = only;
   }
-  gridLayoutEl.title = only ? 'Add a second pane to choose an arrangement' : '';
+  gridLayoutEl.title = only ? t('Add a second pane to choose an arrangement') : '';
 }
 
 // The chrome sits on the picture now, so its resting state is "away": the sidebar lives off the
@@ -910,6 +978,13 @@ let renderAfterDrag = false; // a state broadcast arrived mid-drag and is waitin
 let region = 'sidebar'; // the chrome-view region main.js was last asked for
 let dockInset = 'sidebar'; // …and how much of the window the sidebar itself was holding
 let regionTimer = null; // a pending shrink, held until the slide it would clip has finished
+// Whether the last thing to touch the chrome was a finger rather than a mouse.
+//
+// A finger never leaves: after a tap Chromium makes up the mouse events a page might be waiting for,
+// so the sidebar sees the pointer arrive, and then nothing — no mouseleave when the next tap lands on
+// the page, and :hover stuck on for good. Left to the mouse's rules the sidebar would come out on the
+// first tap and never go. So while this is set the sidebar goes by time since the last touch instead.
+let touched = false;
 let peekTimer = null; // a pending un-peek, cancelled if the pointer comes back
 
 // How much of the window the sidebar itself is occupying — never the whole thing, whatever is
@@ -964,6 +1039,18 @@ function holdPeek() {
   syncChromeRegion();
 }
 
+// The pointer is at the strip or on the sidebar. For a finger that is a moment, not a stay.
+function reachPeek() {
+  holdPeek();
+  if (touched) stowSoon(IDLE_STOW_MS);
+}
+
+function setTouched(on) {
+  if (touched === on) return;
+  touched = on;
+  document.body.classList.toggle('touch', on);
+}
+
 // Whether something is open over the page that the sidebar belongs with: a sheet, the quick
 // switch, a service's menu. While any of them is up the pointer is off the sidebar by design, and
 // the sidebar sliding away underneath would leave the panel that came from it hanging in space.
@@ -996,6 +1083,10 @@ function stowSoon(delay) {
 // Not while the pointer is on the sidebar: a menu or sheet closing there is not the pointer
 // leaving, and nothing but a mousemove would cancel a stow the pointer is resting under.
 function releasePeek() {
+  if (touched) {
+    stowSoon(IDLE_STOW_MS);
+    return;
+  }
   if (sidebarEl.matches(':hover')) return;
   stowSoon(LEAVE_GRACE_MS);
 }
@@ -1119,15 +1210,15 @@ function renderPalette() {
     li.setAttribute('role', 'option');
     li.setAttribute('aria-disabled', 'true');
     li.textContent = (state.services || []).length
-      ? 'No service by that name.'
-      : 'No services in your list — add one back from Removed.';
+      ? t('No service by that name.')
+      : t('No services in your list — add one back from Removed.');
     paletteListEl.appendChild(li);
     // Nothing for Enter to pick, so nothing for the input to point at.
     paletteInputEl.removeAttribute('aria-activedescendant');
     sayPalette(li.textContent);
     return;
   }
-  sayPalette(matches.length === 1 ? '1 service' : `${matches.length} services`);
+  sayPalette(tn('{n} services', matches.length));
   matches.forEach((svc, i) => {
     const li = document.createElement('li');
     if (i === paletteIndex) li.className = 'on';
@@ -1153,7 +1244,7 @@ function renderPalette() {
       const key = document.createElement('kbd');
       key.setAttribute('aria-hidden', 'true'); // a picture of the key, not part of the name
       key.className = 'go';
-      key.textContent = state.gridMode ? (state.gridFull ? 'Full' : 'Add ↵') : '↵';
+      key.textContent = state.gridMode ? (state.gridFull ? t('Full') : `${t('Add')} ↵`) : '↵';
       li.appendChild(key);
     }
 
@@ -1164,7 +1255,9 @@ function renderPalette() {
       const where = document.createElement('span');
       where.className = 'where';
       where.textContent = panes.map((p) => p.position).join(' ');
-      where.title = `Already in pane ${panes.map((p) => p.position).join(', ')}`;
+      where.title = t('Already in pane {panes}', {
+        panes: panes.map((p) => p.position).join(', '),
+      });
       li.appendChild(where);
     }
 
@@ -1238,7 +1331,7 @@ const autoHideEl = document.getElementById('chk-autohide');
 const glassEl = document.getElementById('chk-glass');
 const mpvEl = document.getElementById('chk-mpv');
 const mpvSubEl = document.getElementById('sub-mpv');
-let mpvSubDefault = null; // the explanation the markup ships with, for when mpv turns up
+const languageEl = document.getElementById('sel-language');
 const scaleEl = document.getElementById('sel-scale');
 const scaleSubEl = document.getElementById('scale-sub');
 const scaleNoteEl = document.getElementById('scale-note');
@@ -1247,8 +1340,9 @@ const hwDecodeSubEl = document.getElementById('sub-hwdecode');
 const smoothRowEl = document.getElementById('row-smooth');
 const smoothEl = document.getElementById('chk-smooth');
 const smoothSubEl = document.getElementById('sub-smooth');
-const HWDECODE_DEFAULT_SUB = hwDecodeSubEl.textContent;
-const SMOOTH_DEFAULT_SUB = smoothSubEl.textContent;
+const softwareEl = document.getElementById('chk-software');
+const softwareSubEl = document.getElementById('sub-software');
+let bootSoftwareRendering = null; // as launched; null until init has asked
 let bootHwDecode = null;
 let bootSmoothPlayback = null;
 const restartExtraEl = document.getElementById('restart-extra');
@@ -1260,24 +1354,24 @@ const updateSubEl = document.getElementById('update-sub');
 
 // What the engine is built from (adblock.js): the prebuilt EasyList and EasyPrivacy lists, which do
 // most of the work, with Brave's experimental list layered on top of them.
-const ADBLOCK_SUB = "EasyList and EasyPrivacy, plus Brave's experimental rules";
-
+//
+// With no text, that description, which is what the markup says there.
 function setAdblockSub(text, isError) {
-  adblockSubEl.textContent = text;
+  if (text) adblockSubEl.textContent = text;
+  else restore(adblockSubEl);
   adblockSubEl.classList.toggle('error', Boolean(isError));
 }
 
 function renderAdblockCount(blocked) {
-  setAdblockSub(blocked > 0 ? `${blocked.toLocaleString()} requests blocked` : ADBLOCK_SUB, false);
+  setAdblockSub(blocked > 0 ? tn('{n} requests blocked', blocked) : '', false);
 }
 
 // How stale the rules are, which is the useful question — not the exact timestamp.
 function ageText(ms) {
-  if (!ms) return 'Age unknown';
+  if (!ms) return t('Age unknown');
   const days = Math.floor((Date.now() - ms) / 86400000);
-  if (days <= 0) return 'Updated today';
-  if (days === 1) return '1 day old';
-  return `${days} days old`;
+  if (days <= 0) return t('Updated today');
+  return tn('{n} days old', days);
 }
 
 // Set while a toggle or refresh is waiting on main. A state broadcast in that wait (a logo learned,
@@ -1288,9 +1382,9 @@ let adblockBusy = false;
 function renderAdblock(ab) {
   if (!ab || adblockBusy) return;
   adblockEl.checked = ab.enabled;
-  if (ab.error) setAdblockSub(`Filter list unavailable — ${ab.error}`, true);
+  if (ab.error) setAdblockSub(t('Filter list unavailable — {error}', { error: ab.error }), true);
   else if (ab.enabled) renderAdblockCount(ab.blocked);
-  else setAdblockSub(ADBLOCK_SUB, false);
+  else setAdblockSub('', false);
 
   // The filter controls only mean anything once the engine is actually loaded.
   adblockExtraEl.hidden = !ab.enabled || !ab.ready;
@@ -1305,12 +1399,16 @@ function renderUpdate() {
   updateTitleEl.textContent = state.version ? `StreamHub v${state.version}` : 'StreamHub';
   if (updateBusy) return;
   const version = state.updateAvailable;
-  updateBtn.textContent = version ? `Update to v${version}` : 'Check for updates';
-  updateBtn.title = version ? `Install StreamHub v${version}` : 'Check for updates';
+  updateBtn.textContent = version ? t('Update to v{version}', { version }) : t('Check for updates');
+  updateBtn.title = version
+    ? t('Install StreamHub v{version}', { version })
+    : t('Check for updates');
   updateBtn.classList.toggle('has-update', Boolean(version));
   updateSubEl.textContent = version
-    ? `v${version} is available. Installing restarts StreamHub.`
-    : 'StreamHub looks for a new version in the background; nothing is downloaded until you say so.';
+    ? t('v{version} is available. Installing restarts StreamHub.', { version })
+    : t(
+        'StreamHub looks for a new version in the background; nothing is downloaded until you say so.',
+      );
 }
 
 // ---- Removed sheet ----
@@ -1341,17 +1439,17 @@ addSiteFormEl.addEventListener('submit', async (e) => {
   if (addSiteBtn.disabled || typeof window.shell.addService !== 'function') return;
   const url = addSiteUrlEl.value.trim();
   if (!url) {
-    setAddSiteStatus('Type the address of the site first.', true);
+    setAddSiteStatus(t('Type the address of the site first.'), true);
     addSiteUrlEl.focus();
     return;
   }
   addSiteBtn.disabled = true;
-  setAddSiteStatus('Adding…', false);
+  setAddSiteStatus(t('Adding…'), false);
   let result = null;
   try {
     result = await window.shell.addService(addSiteNameEl.value.trim(), url);
   } catch {
-    result = { ok: false, error: 'The site could not be added.' };
+    result = { ok: false, error: t('The site could not be added.') };
   } finally {
     addSiteBtn.disabled = false;
   }
@@ -1361,7 +1459,7 @@ addSiteFormEl.addEventListener('submit', async (e) => {
     closeSheet();
     return;
   }
-  setAddSiteStatus((result && result.error) || 'The site could not be added.', true);
+  setAddSiteStatus((result && result.error) || t('The site could not be added.'), true);
   addSiteUrlEl.focus();
 });
 const removedListEl = document.getElementById('removed-list');
@@ -1385,10 +1483,10 @@ function makeForgetBtn(svc) {
   btn.className = 'pill-btn forget-btn';
   const paint = () => {
     const armed = forgetArmedFor(svc.id);
-    btn.textContent = armed ? 'Confirm' : 'Delete';
+    btn.textContent = armed ? t('Confirm') : t('Delete');
     btn.title = armed
-      ? `Press again to delete ${svc.name} and its sign-in for good`
-      : `Delete ${svc.name} for good. Its sign-in is deleted too.`;
+      ? t('Press again to delete {name} and its sign-in for good', { name: svc.name })
+      : t('Delete {name} for good. Its sign-in is deleted too.', { name: svc.name });
     btn.setAttribute('aria-label', btn.title);
   };
   paint();
@@ -1440,7 +1538,7 @@ function renderRemoved(removed) {
     li.tabIndex = 0;
     li.setAttribute('role', 'button');
     brand(li, svc);
-    li.title = `Add ${svc.name} back`;
+    li.title = t('Add {name} back', { name: svc.name });
 
     const icon = document.createElement('span');
     icon.className = 'icon';
@@ -1487,6 +1585,21 @@ function renderRemoved(removed) {
   }
 }
 
+// The line under a switch that only counts at the next start: what the switch is for, until it no
+// longer matches what is running.
+function paintLaunchSub(el, changed) {
+  if (changed) el.textContent = t('Restart StreamHub for this to take effect');
+  else restore(el);
+}
+
+function renderLanguage() {
+  const choices = { auto: t('Automatic (system language)'), ...state.languages };
+  languageEl.replaceChildren(
+    ...Object.entries(choices).map(([value, name]) => new Option(name, value)),
+  );
+  languageEl.value = state.language || 'auto';
+}
+
 // Both sheets, rendered from the state the sidebar already has. Cheap enough to do on every
 // broadcast whether they are open or not, which keeps them from having to be woken up.
 function renderSheets() {
@@ -1502,35 +1615,32 @@ function renderSheets() {
   const hasMpv = state.mpvAvailable === true;
   mpvEl.checked = hasMpv && state.mpvPlayback !== false;
   mpvEl.disabled = !hasMpv;
-  if (mpvSubEl) {
-    if (mpvSubDefault === null) mpvSubDefault = mpvSubEl.textContent;
-    mpvSubEl.textContent = hasMpv
-      ? mpvSubDefault
-      : 'mpv is not installed — Jellyfin plays in the browser player until it is';
+  if (hasMpv) restore(mpvSubEl);
+  else {
+    mpvSubEl.textContent = t(
+      'mpv is not installed — Jellyfin plays in the browser player until it is',
+    );
   }
   trayEl.checked = state.minimizeToTray === true;
+  renderLanguage();
   renderDisplayScale();
   hwDecodeEl.checked = state.hwDecode !== false;
-  if (bootHwDecode !== null) {
-    hwDecodeSubEl.textContent =
-      hwDecodeEl.checked !== bootHwDecode
-        ? 'Restart StreamHub for this to take effect'
-        : HWDECODE_DEFAULT_SUB;
-  }
+  if (bootHwDecode !== null) paintLaunchSub(hwDecodeSubEl, hwDecodeEl.checked !== bootHwDecode);
   // Only offered where it does anything: under XWayland. Anywhere else it would be a switch that
   // silently changes nothing.
   smoothRowEl.hidden = state.smoothPlaybackApplies !== true;
   smoothEl.checked = state.smoothPlayback !== false;
-  if (bootSmoothPlayback !== null) {
-    smoothSubEl.textContent =
-      smoothEl.checked !== bootSmoothPlayback
-        ? 'Restart StreamHub for this to take effect'
-        : SMOOTH_DEFAULT_SUB;
-  }
+  if (bootSmoothPlayback !== null) paintLaunchSub(smoothSubEl, smoothEl.checked !== bootSmoothPlayback);
+  softwareEl.checked = state.softwareRendering === true;
+  if (bootSoftwareRendering !== null) paintLaunchSub(softwareSubEl, softwareEl.checked !== bootSoftwareRendering);
+  // Both tune the graphics card's path, so without it there is nothing for them to do.
+  hwDecodeEl.disabled = softwareEl.checked;
+  smoothEl.disabled = softwareEl.checked;
   // The way to do what those lines ask, offered only while one of them is asking it — and only if
   // the main process has the means (restartApp in preload.js). The smooth switch only counts where
   // its row is shown at all.
   const pending =
+    (bootSoftwareRendering !== null && softwareEl.checked !== bootSoftwareRendering) ||
     (bootHwDecode !== null && hwDecodeEl.checked !== bootHwDecode) ||
     (bootSmoothPlayback !== null && !smoothRowEl.hidden && smoothEl.checked !== bootSmoothPlayback);
   restartExtraEl.hidden = !pending || typeof window.shell.restartApp !== 'function';
@@ -1557,33 +1667,43 @@ function renderDisplayScale() {
     for (const value of want) {
       const opt = document.createElement('option');
       opt.value = value;
-      opt.textContent = value === 'auto' ? 'Auto' : percent(Number(value));
+      if (value !== 'auto') opt.textContent = percent(Number(value));
       scaleEl.appendChild(opt);
     }
   }
+  scaleEl.options[0].textContent = t('Auto');
   scaleEl.value = want.includes(chosen) ? chosen : 'auto';
 
   const info = state.displayScaleInfo || {};
   const at = Number.isFinite(info.scale) ? percent(info.scale) : null;
   if (chosen === 'auto') {
     if (info.source === 'monitor') {
-      scaleSubEl.textContent = `${at}, from ${info.monitor ? info.monitor : 'the monitor'}`;
+      scaleSubEl.textContent = info.monitor
+        ? t('{scale}, from {monitor}', { scale: at, monitor: info.monitor })
+        : t('{scale}, from the monitor', { scale: at });
     } else if (info.detectable) {
-      scaleSubEl.textContent = `${at} — the monitor's scale could not be read, so this is the system's`;
+      scaleSubEl.textContent = t(
+        "{scale} — the monitor's scale could not be read, so this is the system's",
+        { scale: at },
+      );
     } else {
-      scaleSubEl.textContent = `${at}, as the system reports it`;
+      scaleSubEl.textContent = t('{scale}, as the system reports it', { scale: at });
     }
   } else {
-    scaleSubEl.textContent = `Fixed at ${percent(Number(chosen))}`;
+    scaleSubEl.textContent = t('Fixed at {scale}', { scale: percent(Number(chosen)) });
   }
   // The long explanation is for a desktop where Auto can read the monitor. Anywhere else it
   // would be describing a feature that is not doing anything.
   scaleNoteEl.textContent = info.detectable
-    ? 'Auto asks the desktop what scale the monitor is set to and follows the window from one ' +
-      'monitor to the next. Pick a fixed size if you would rather have the app larger or ' +
-      'smaller than the desktop thinks.'
-    : 'Auto uses the scale the system reports. Pick a fixed size if that comes out wrong on ' +
-      'this monitor, or if you would rather have the app larger or smaller.';
+    ? t(
+        'Auto asks the desktop what scale the monitor is set to and follows the window from one ' +
+          'monitor to the next. Pick a fixed size if you would rather have the app larger or ' +
+          'smaller than the desktop thinks.',
+      )
+    : t(
+        'Auto uses the scale the system reports. Pick a fixed size if that comes out wrong on ' +
+          'this monitor, or if you would rather have the app larger or smaller.',
+      );
 }
 
 function applyState(next) {
@@ -1604,15 +1724,17 @@ function applyState(next) {
   // too, since the number beside the word is one of the things the rail drops.
   removedBtn.setAttribute(
     'aria-label',
-    state.removed.length ? `Removed services (${state.removed.length})` : 'Removed services',
+    state.removed.length
+      ? t('Removed services ({n})', { n: number(state.removed.length) })
+      : t('Removed services'),
   );
   setCollapsed(state.sidebarCollapsed);
   document.body.classList.toggle('docked', state.glassSidebar === false);
   const fs = state.fullscreen === true;
   fullscreenBtn.classList.toggle('active', fs);
   fullscreenBtn.setAttribute('aria-pressed', fs ? 'true' : 'false');
-  fullscreenBtn.title = fs ? 'Exit fullscreen (F11)' : 'Fullscreen (F11)';
-  fullscreenBtn.setAttribute('aria-label', fs ? 'Exit fullscreen' : 'Fullscreen');
+  fullscreenBtn.title = `${fs ? t('Exit fullscreen') : t('Fullscreen')} (F11)`;
+  fullscreenBtn.setAttribute('aria-label', fs ? t('Exit fullscreen') : t('Fullscreen'));
   renderUpdateBadge();
   renderGridToggle();
   renderGridPreview();
@@ -1637,6 +1759,7 @@ async function init() {
   const launch = boot.launchFlags && typeof boot.launchFlags === 'object' ? boot.launchFlags : boot;
   bootHwDecode = launch.hwDecode !== false;
   bootSmoothPlayback = launch.smoothPlayback !== false;
+  bootSoftwareRendering = launch.softwareRendering === true;
   playing = Boolean(boot.playing);
   document.body.classList.toggle('mpv', Boolean(boot.playerActive));
   applyState(boot);
@@ -1703,7 +1826,7 @@ async function init() {
   adblockEl.addEventListener('change', async () => {
     const wanted = adblockEl.checked;
     adblockEl.disabled = true;
-    setAdblockSub(wanted ? 'Loading filter lists…' : ADBLOCK_SUB, false);
+    setAdblockSub(wanted ? t('Loading filter lists…') : '', false);
     adblockBusy = true;
     let ab;
     try {
@@ -1736,8 +1859,7 @@ async function init() {
   // progress on the button rather than appearing to do nothing for a few seconds.
   refreshBtn.addEventListener('click', async () => {
     refreshBtn.disabled = true;
-    const label = refreshBtn.textContent;
-    refreshBtn.textContent = 'Updating…';
+    refreshBtn.textContent = t('Updating…');
     adblockBusy = true;
     let ab;
     try {
@@ -1747,7 +1869,7 @@ async function init() {
     } finally {
       adblockBusy = false;
       refreshBtn.disabled = false;
-      refreshBtn.textContent = label;
+      restore(refreshBtn);
     }
     renderAdblock(ab);
   });
@@ -1768,6 +1890,7 @@ async function init() {
   glassEl.addEventListener('change', () => window.shell.setGlassSidebar(glassEl.checked));
   mpvEl.addEventListener('change', () => window.shell.setMpvPlayback(mpvEl.checked));
   trayEl.addEventListener('change', () => window.shell.setTray(trayEl.checked));
+  languageEl.addEventListener('change', () => window.shell.setLanguage(languageEl.value));
   scaleEl.addEventListener('change', () => {
     const value = scaleEl.value === 'auto' ? 'auto' : Number(scaleEl.value);
     window.shell.setDisplayScale(value);
@@ -1775,12 +1898,15 @@ async function init() {
   // A launch flag, so nothing changes until the next start — say so on the row itself, where the
   // tick was just made, rather than leaving it looking like it did nothing.
   hwDecodeEl.addEventListener('change', () => window.shell.setHwDecode(hwDecodeEl.checked));
+  softwareEl.addEventListener('change', () =>
+    window.shell.setSoftwareRendering(softwareEl.checked),
+  );
   // Quits and starts again on the main process's side, past keep-running-in-tray: the user has
   // asked for a restart, not for the window to go to the tray.
   restartBtn.addEventListener('click', () => {
     if (typeof window.shell.restartApp !== 'function') return;
     restartBtn.disabled = true;
-    restartBtn.textContent = 'Restarting…';
+    restartBtn.textContent = t('Restarting…');
     window.shell.restartApp();
   });
   smoothEl.addEventListener('change', () => window.shell.setSmoothPlayback(smoothEl.checked));
@@ -1792,13 +1918,13 @@ async function init() {
   // A number while downloading, 'done' once the download is complete, and null when it failed —
   // which leaves the label for renderUpdate to settle, rather than claiming anything.
   window.shell.onUpdateProgress((percent) => {
-    if (percent === 'done') updateBtn.textContent = 'Downloaded';
-    else if (typeof percent === 'number') updateBtn.textContent = `Downloading ${percent}%`;
+    if (percent === 'done') updateBtn.textContent = t('Downloaded');
+    else if (typeof percent === 'number') updateBtn.textContent = t('Downloading {n}%', { n: percent });
   });
 
   updateBtn.addEventListener('click', () => {
     updateBtn.disabled = true;
-    updateBtn.textContent = 'Checking…';
+    updateBtn.textContent = t('Checking…');
     updateBtn.classList.remove('has-update'); // stop pulsing the moment it is acted on
     updateBusy = true;
     Promise.resolve(window.shell.checkForUpdates()).finally(() => {
@@ -1835,13 +1961,40 @@ async function init() {
   // Reaching for the strip holds the sidebar in; leaving it lets go. Entering the sidebar itself
   // counts as reaching too — the strip sits underneath it, so a pointer that arrives while the
   // sidebar is already sliding in would otherwise never cross the strip at all.
-  edgeStripEl.addEventListener('mouseenter', holdPeek);
-  sidebarEl.addEventListener('mouseenter', holdPeek);
+  edgeStripEl.addEventListener('mouseenter', reachPeek);
+  sidebarEl.addEventListener('mouseenter', reachPeek);
   sidebarEl.addEventListener('mouseleave', releasePeek);
   // Movement over the sidebar counts as holding it too, which matters for the timed stow: a
   // pointer already sitting on the sidebar when it appeared never sent an enter event, and it
   // would otherwise slide out from under someone who is reading it.
-  sidebarEl.addEventListener('mousemove', holdPeek);
+  sidebarEl.addEventListener('mousemove', reachPeek);
+  // Told apart by pointer events, which name the device; the mouse events made up after a tap have
+  // no pointer event of their own, so they cannot be mistaken for a mouse coming back.
+  for (const type of ['pointerover', 'pointermove', 'pointerdown']) {
+    document.addEventListener(type, (e) => setTouched(e.pointerType === 'touch'), true);
+  }
+  // Each touch starts the wait over, scrolling the list included (which ends in a pointercancel).
+  for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
+    sidebarEl.addEventListener(type, (e) => {
+      if (e.pointerType === 'touch') reachPeek();
+    });
+  }
+  // The strip answers when the finger lifts, whether it tapped or swiped. Cancelling the touch is
+  // the important half: the click Chromium would make of it lands wherever the finger was, and by
+  // then that is a row of the sidebar that has just come out — opening it would switch service.
+  edgeStripEl.addEventListener(
+    'touchend',
+    (e) => {
+      e.preventDefault();
+      reachPeek();
+    },
+    { passive: false },
+  );
+  // A tap on the page, or a service picked by touch, takes the keyboard from the chrome: done here.
+  // Not in the grid, where one pick is usually followed by another.
+  window.addEventListener('blur', () => {
+    if (touched && !state.gridMode) stowSoon(LEAVE_GRACE_MS);
+  });
   // And the keyboard: Tab into a stowed sidebar brings it out, rather than walking through
   // controls translated off the edge of the window. Leaving it with the keyboard lets it go.
   sidebarEl.addEventListener('focusin', (e) => {
@@ -1852,6 +2005,12 @@ async function init() {
   });
 
   window.shell.onState((next) => applyState(next));
+  // Another language, at once: the markup's words first, then everything drawn from the state.
+  window.shell.onLanguage((language) => {
+    use(language);
+    translatePage();
+    applyState(state);
+  });
 }
 
 // Scrollbars sleep until used (see styles.css): whatever is scrolling gets stamped, and the stamp

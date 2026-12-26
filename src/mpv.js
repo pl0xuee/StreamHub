@@ -23,6 +23,9 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const i18n = require('./i18n');
+
+const { t } = i18n;
 const { EventEmitter } = require('events');
 
 // How long to wait for mpv to create its socket before giving up on it.
@@ -144,6 +147,34 @@ function oscScriptPath() {
   } catch {
     return null;
   }
+}
+
+// The words mpv-osc.lua draws. Kept here as well as there because the script cannot reach the
+// catalogs: they are inside the archive, like the script itself was.
+function oscStrings() {
+  return {
+    'Next episode': t('Next episode'),
+    'No next episode': t('No next episode'),
+    Next: t('Next'),
+    'Watch credits': t('Watch credits'),
+    Off: t('Off'),
+    Track: t('Track'),
+    Chapter: t('Chapter'),
+    'Ends at': t('Ends at'),
+    Audio: t('Audio'),
+    Subtitles: t('Subtitles'),
+    // The small capitals. Upper-cased here because Lua's upper() only knows ASCII, and by the
+    // language's own rules (Turkish i, Greek accents).
+    AUDIO: t('Audio').toLocaleUpperCase(i18n.current().lang),
+    SUBTITLES: t('Subtitles').toLocaleUpperCase(i18n.current().lang),
+    SUBS: t('SUBS'),
+    TIMING: t('TIMING'),
+    OFF: t('OFF'),
+    ON: t('ON'),
+    'in sync with the file': t('in sync with the file'),
+    '%.1f s later': t('%.1f s later'),
+    '%.1f s earlier': t('%.1f s earlier'),
+  };
 }
 
 // The oldest mpv everything here is known to work against. Older ones still play: what goes
@@ -377,7 +408,11 @@ class Mpv extends EventEmitter {
     args.push(...this.extraArgs);
 
     this.spawnError = null;
-    this.proc = spawn(this.binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    this.proc = spawn(this.binary, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // What our controls say, in the app's language: read by tr() in mpv-osc.lua.
+      env: { ...process.env, STREAMHUB_STRINGS: JSON.stringify(oscStrings()) },
+    });
 
     // Both pipes are read, and stdout matters more than it looks: with no terminal to write to,
     // mpv sends its log to stdout, not stderr. Left unread, the pipe fills — 64 KiB of decode

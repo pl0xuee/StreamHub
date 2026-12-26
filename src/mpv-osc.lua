@@ -36,6 +36,15 @@ local mp = require 'mp'
 local msg = require 'mp.msg'
 local utils = require 'mp.utils'
 
+-- The words on the controls, in the app's language (oscStrings in mpv.js). Run without StreamHub,
+-- or handed something unreadable, they are the English ones written here.
+local STRINGS = utils.parse_json(os.getenv('STREAMHUB_STRINGS') or '{}')
+if type(STRINGS) ~= 'table' then STRINGS = {} end
+local function tr(text)
+  local found = STRINGS[text]
+  return type(found) == 'string' and found or text
+end
+
 -- ---------------------------------------------------------------------------------------------
 -- Palette
 --
@@ -180,7 +189,7 @@ local FIT_ORDER = { 'labels', 'next_label', 'volume', 'playlist', 'chapters', 's
 -- from mpv 0.36, and the mpv a Debian or Ubuntu user gets from apt is older than that. There the
 -- property write failed without a word and the button and the up-next card simply never appeared.
 local NEXT_MESSAGE = 'streamhub-next-info'
-local NEXT_LABEL = 'Next episode'
+local NEXT_LABEL = tr('Next episode')
 -- How long before the end the bar comes back on its own to say the next episode is about to start.
 -- Without it a film runs out and the next one begins with nothing on screen having said so.
 local NEXT_WARN = 30
@@ -592,7 +601,7 @@ end
 
 local function play_next()
   if not next_episode() then
-    toast('No next episode')
+    toast(tr('No next episode'))
     return
   end
   mp.commandv('script-message', 'streamhub-next')
@@ -751,11 +760,11 @@ local function track_state(kind)
   if count == 0 then
     value = '—'
   elseif not current then
-    value = 'OFF'
+    value = tr('OFF')
   else
     value = lang_short(current.lang)
       or (count > 1 and string.format('%d/%d', index, count))
-      or 'ON'
+      or tr('ON')
   end
   return {
     count = count,
@@ -777,11 +786,11 @@ local function tracks_of(kind)
 end
 
 local function track_name(t)
-  if not t then return 'Off' end
+  if not t then return tr('Off') end
   local parts = {}
   if t.lang then parts[#parts + 1] = t.lang:upper() end
   if t.title then parts[#parts + 1] = t.title end
-  if #parts == 0 then parts[#parts + 1] = 'Track ' .. tostring(t.id) end
+  if #parts == 0 then parts[#parts + 1] = tr('Track') .. ' ' .. tostring(t.id) end
   if t.codec then parts[#parts + 1] = '(' .. t.codec .. ')' end
   return table.concat(parts, ' ')
 end
@@ -908,12 +917,12 @@ local function layout()
     local ch = mp.get_property_number('chapter')
     if ch and ch >= 0 and L.chapters[ch + 1] then
       local name = L.chapters[ch + 1].title
-      if not name or name == '' then name = string.format('Chapter %d', ch + 1) end
+      if not name or name == '' then name = string.format('%s %d', tr('Chapter'), ch + 1) end
       bits[#bits + 1] = ass_escape(name)
     end
     if L.seekable then
       local at = ends_at(math.max(0, duration - pos))
-      if at then bits[#bits + 1] = 'Ends at ' .. at end
+      if at then bits[#bits + 1] = tr('Ends at') .. ' ' .. at end
     end
     L.meta_line = #bits > 0 and table.concat(bits, '   ·   ') or nil
   end
@@ -1010,13 +1019,13 @@ local function layout()
 
     put({ kind = 'spacer', flex = true })
 
-    put({ kind = 'pill', id = 'audio', text = 'AUDIO', value = L.audio.value,
+    put({ kind = 'pill', id = 'audio', text = tr('AUDIO'), value = L.audio.value,
           off = L.audio.off, labelled = feats.labels,
-          w = pill_width('AUDIO', L.audio.value, feats.labels) })
+          w = pill_width(tr('AUDIO'), L.audio.value, feats.labels) })
     space(D.pill_gap)
-    put({ kind = 'pill', id = 'subs', text = 'SUBS', value = L.sub.value,
+    put({ kind = 'pill', id = 'subs', text = tr('SUBS'), value = L.sub.value,
           off = L.sub.off, labelled = feats.labels,
-          w = pill_width('SUBS', L.sub.value, feats.labels) })
+          w = pill_width(tr('SUBS'), L.sub.value, feats.labels) })
     space(D.group)
 
     put({ kind = 'button', id = 'fullscreen', w = u(D.btn) })
@@ -1105,7 +1114,7 @@ local function layout()
     end
     -- Off first, because it is the one entry that is not a track and the one people go looking
     -- for. mpv spells it 'no' in aid/sid, which is what the row carries.
-    rows[#rows + 1] = { value = 'no', name = 'Off', meta = '', on = false }
+    rows[#rows + 1] = { value = 'no', name = tr('Off'), meta = '', on = false }
     local any = false
     for _, t in ipairs(tracks_of(menu.kind)) do
       -- The name a person would use on the left; what it is made of on the right. track_name()
@@ -1113,7 +1122,7 @@ local function layout()
       -- out as "ENG (subrip)  subrip", the same fact twice on one row.
       local name = t.title
       if not name or name == '' then name = t.lang and t.lang:upper() or nil end
-      if not name then name = 'Track ' .. tostring(t.id) end
+      if not name then name = tr('Track') .. ' ' .. tostring(t.id) end
       local bits = {}
       if t.title and t.lang then bits[#bits + 1] = t.lang:upper() end
       if t.codec then bits[#bits + 1] = t.codec end
@@ -1491,7 +1500,7 @@ local function draw_menu(out, L, hovered_id)
   local head_y = m.y + m.pad + m.head_h / 2
   out[#out + 1] = label(
     m.x + D.pill_pad * s + m.pad, head_y, 4,
-    L.label_tags .. colour_tags(DIM_2), m.kind == 'audio' and 'AUDIO' or 'SUBTITLES'
+    L.label_tags .. colour_tags(DIM_2), tr(m.kind == 'audio' and 'AUDIO' or 'SUBTITLES')
   )
   -- How many there are, opposite the heading: a list that scrolls should say how long it is.
   out[#out + 1] = label(
@@ -1556,7 +1565,7 @@ local function draw_menu(out, L, hovered_id)
     )
     out[#out + 1] = label(
       m.x + m.pad + D.pill_pad * s, t.y + t.h / 2, 4,
-      L.label_tags .. colour_tags(DIM_2), 'TIMING'
+      L.label_tags .. colour_tags(DIM_2), tr('TIMING')
     )
     local delay = mp.get_property_number('sub-delay') or 0
     local shifted = math.abs(delay) >= 0.05
@@ -1904,7 +1913,7 @@ local function draw(L)
     end
     local text = nil
     if button and hovered(button) then
-      text = 'Next  ·  ' .. ass_escape(L.next.title)
+      text = tr('Next') .. '  ·  ' .. ass_escape(L.next.title)
     end
     if text then
       local cx = button and (button.x + button.w / 2) or (L.inner_x + L.inner_w * 0.5)
@@ -1926,7 +1935,7 @@ local function draw(L)
       rrect(d.x, d.y, d.w, d.h, d.h / 2)
     )
     out[#out + 1] = label(d.x + d.w / 2, d.y + d.h / 2, 5,
-      L.next_tags .. colour_tags(on and STEEL_HOT or TEXT), 'Watch credits')
+      L.next_tags .. colour_tags(on and STEEL_HOT or TEXT), tr('Watch credits'))
     -- Next episode: lit, like the play button, because it is the one the card is for.
     local g = c.go
     on = hovered(g)
@@ -2212,7 +2221,7 @@ function activate(id) -- the local declared above the menus
       -- picture changes, and the language on the pill alone does not say which track that was.
       mp.add_timeout(0.05, guard(function()
         local state = track_state(kind)
-        toast(string.format('%s  %s  %s', kind == 'audio' and 'Audio' or 'Subtitles',
+        toast(string.format('%s  %s  %s', tr(kind == 'audio' and 'Audio' or 'Subtitles'),
           state.text, track_name(state.track)))
       end))
     end
@@ -2421,9 +2430,10 @@ mp.observe_property('sub-delay', 'number', guard(function(_, delay)
   if not file_ready then return end
   if not (menu and menu.kind == 'sub') then
     if math.abs(delay) < 0.05 then
-      toast('Subtitles  in sync with the file')
+      toast(tr('Subtitles') .. '  ' .. tr('in sync with the file'))
     else
-      toast(string.format('Subtitles  %.1f s %s', math.abs(delay), delay > 0 and 'later' or 'earlier'))
+      toast(tr('Subtitles') .. '  '
+        .. string.format(tr(delay > 0 and '%.1f s later' or '%.1f s earlier'), math.abs(delay)))
     end
   end
   if shown then render() else wake() end

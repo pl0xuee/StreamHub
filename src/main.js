@@ -35,6 +35,9 @@ const { JellyfinApi } = require('./jellyfin-api');
 const displayScale = require('./display-scale');
 const icons = require('./icons');
 const crashlog = require('./crashlog');
+const i18n = require('./i18n');
+
+const { t } = i18n;
 
 // The browser every webContents claims to be when nothing more specific was set on it. A popup a
 // service opens — a sign-in window, mostly — is a webContents of its own that takes neither its
@@ -134,12 +137,19 @@ if (!gotInstanceLock) {
 // set before Chromium starts.
 let config = gotInstanceLock ? configStore.load() : { services: [], removed: [], settings: {} };
 
-// The two launch-flag settings as this process actually started with them. The settings sheet
+// The launch-flag settings as this process actually started with them. The settings sheet
 // offers a restart while a switch differs from these; it used to work that out from the first
 // state its own page was sent, which after the sidebar's renderer crashed and was reloaded was the
 // already-changed setting — so the prompt vanished with the change still unapplied.
 const launchHwDecode = config.settings.hwDecode !== false;
 const launchSmoothPlayback = config.settings.smoothPlayback !== false;
+const launchSoftwareRendering = config.settings.softwareRendering === true;
+
+// Draw on the processor, for a graphics driver that garbles or crashes the whole app rather than
+// only its video. Must be asked for before ready. The two switches below tune the graphics card's
+// path, so with it out of use neither is applied; what they are set to is left alone for later.
+// A window too broken to reach Settings in can be started once with Chromium's own --disable-gpu.
+if (gotInstanceLock && launchSoftwareRendering) app.disableHardwareAcceleration();
 
 // Decode video on the GPU. Chromium ships with this off on Linux — not because it does not
 // work, but because a driver that gets it wrong shows garbage and Google would rather not field
@@ -148,7 +158,7 @@ const launchSmoothPlayback = config.settings.smoothPlayback !== false;
 // feature names are given because Chromium renamed it; the one this build does not know is
 // ignored. Widevine playback is unaffected either way — the CDM decodes what it decrypts itself.
 // The switch is in Settings, for the driver that gets it wrong.
-if (process.platform === 'linux' && gotInstanceLock && config.settings.hwDecode !== false) {
+if (process.platform === 'linux' && gotInstanceLock && launchHwDecode && !launchSoftwareRendering) {
   const existing = app.commandLine.getSwitchValue('enable-features');
   const wanted = ['AcceleratedVideoDecodeLinuxGL', 'VaapiVideoDecodeLinuxGL', 'VaapiVideoDecoder'];
   const merged = (existing ? existing.split(',') : []).concat(wanted).filter(Boolean);
@@ -192,7 +202,7 @@ if (process.platform === 'linux' && gotInstanceLock) {
 // decoding it is a launch flag, so it is read from the config before ready and the switch in
 // Settings applies on the next start.
 const smoothPlaybackApplies = gotInstanceLock && displayScale.onXWayland();
-if (smoothPlaybackApplies && config.settings.smoothPlayback !== false) {
+if (smoothPlaybackApplies && launchSmoothPlayback && !launchSoftwareRendering) {
   app.commandLine.appendSwitch('disable-gpu-vsync');
 }
 
@@ -735,6 +745,8 @@ function statePayload() {
     adblock: adblocker.status(),
     updateAvailable: pendingUpdate,
     lastServiceId: config.lastServiceId,
+    language: config.settings.language,
+    languages: i18n.LANGUAGES,
     minimizeToTray: config.settings.minimizeToTray === true,
     glassSidebar: config.settings.glassSidebar !== false,
     mpvPlayback: config.settings.mpvPlayback !== false,
@@ -765,9 +777,14 @@ function statePayload() {
     },
     hwDecode: config.settings.hwDecode !== false,
     smoothPlayback: config.settings.smoothPlayback !== false,
-    // What those two were when this process started (see launchHwDecode): the sheet compares the
+    softwareRendering: config.settings.softwareRendering === true,
+    // What those were when this process started (see launchHwDecode): the sheet compares the
     // switches against these to know whether a restart is still owed.
-    launchFlags: { hwDecode: launchHwDecode, smoothPlayback: launchSmoothPlayback },
+    launchFlags: {
+      hwDecode: launchHwDecode,
+      smoothPlayback: launchSmoothPlayback,
+      softwareRendering: launchSoftwareRendering,
+    },
     // The switch only means anything under XWayland, so the sheet hides it everywhere else.
     smoothPlaybackApplies,
     // Running without Chromium's sandbox (see sandboxOff); the sheet explains why and what fixes it.
@@ -844,12 +861,14 @@ async function warnWidevineIfNeeded(service) {
   widevineWarned = true;
   const r = await dialog.showMessageBox(uiParent(), {
     type: 'warning',
-    message: 'Protected video may not play',
+    message: t('Protected video may not play'),
     detail:
-      'The Widevine module could not be downloaded or verified when StreamHub started, so ' +
-      `${service.name} may refuse to play. Restarting the app downloads it again.\n\n` +
-      String(widevineError),
-    buttons: ['Restart now', 'Later'],
+      t(
+        'The Widevine module could not be downloaded or verified when StreamHub started, so ' +
+          '{name} may refuse to play. Restarting the app downloads it again.',
+        { name: service.name },
+      ) + `\n\n${widevineError}`,
+    buttons: [t('Restart now'), t('Later')],
     defaultId: 0,
     cancelId: 1,
   });
@@ -938,6 +957,45 @@ function setGridMode(on) {
   broadcast();
 }
 
+// The smallest the window may be, and the size it opens at when there is none to restore.
+const MIN_WINDOW = { width: 940, height: 600 };
+const DEFAULT_WINDOW = { width: 1280, height: 800 };
+
+// The smallest the window may be on a given display. A minimum larger than the screen — a tablet
+// held upright, a small laptop — leaves part of the window permanently out of reach.
+function minimumSizeOn(display) {
+  const { width, height } = display.workArea;
+  return {
+    width: width > 0 ? Math.min(MIN_WINDOW.width, width) : MIN_WINDOW.width,
+    height: height > 0 ? Math.min(MIN_WINDOW.height, height) : MIN_WINDOW.height,
+  };
+}
+
+// Keep the window usable when the screen changes shape under it: a tablet turned, a dock unplugged.
+function fitToDisplay() {
+  if (!baseWindow || baseWindow.isDestroyed()) return;
+  const bounds = baseWindow.getBounds();
+  const display = screen.getDisplayMatching(bounds);
+  const min = minimumSizeOn(display);
+  baseWindow.setMinimumSize(min.width, min.height);
+  // Shrinking is only for a lone screen. With several, a window larger than one of them may be
+  // spread across two on purpose. Maximised and fullscreen windows are the window manager's to size.
+  if (screen.getAllDisplays().length !== 1) return;
+  if (baseWindow.isMaximized() || baseWindow.isFullScreen()) return;
+  const area = display.workArea;
+  if (!(area.width > 0 && area.height > 0)) return;
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
+  if (width === bounds.width && height === bounds.height) return;
+  baseWindow.setBounds({
+    x: Math.min(Math.max(bounds.x, area.x), area.x + area.width - width),
+    y: Math.min(Math.max(bounds.y, area.y), area.y + area.height - height),
+    width,
+    height,
+  });
+  layoutSettled();
+}
+
 function createWindow() {
   const saved = { ...(config.window || {}) };
   // A position on a monitor that is no longer there — closed on a second screen that has since
@@ -955,13 +1013,26 @@ function createWindow() {
       delete saved.y;
     }
   }
+  // Never larger than the screen it opens on, unless it was left spread over several.
+  const placed = saved.x !== undefined && saved.y !== undefined;
+  const size = {
+    width: saved.width || DEFAULT_WINDOW.width,
+    height: saved.height || DEFAULT_WINDOW.height,
+  };
+  const display = placed
+    ? screen.getDisplayMatching({ x: saved.x, y: saved.y, ...size })
+    : screen.getPrimaryDisplay();
+  if (!placed || screen.getAllDisplays().length === 1) {
+    if (display.workArea.width > 0) size.width = Math.min(size.width, display.workArea.width);
+    if (display.workArea.height > 0) size.height = Math.min(size.height, display.workArea.height);
+  }
+  const min = minimumSizeOn(display);
   baseWindow = new BaseWindow({
-    width: saved.width || 1280,
-    height: saved.height || 800,
+    ...size,
     // x/y are absent on a first run; leaving them undefined lets the WM place the window.
-    ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
-    minWidth: 940,
-    minHeight: 600,
+    ...(placed ? { x: saved.x, y: saved.y } : {}),
+    minWidth: min.width,
+    minHeight: min.height,
     backgroundColor: '#0d1015',
     title: 'StreamHub',
     autoHideMenuBar: true,
@@ -974,7 +1045,7 @@ function createWindow() {
   // The zoom is settled before the window exists, so the first frame of the chrome is already at
   // the right size rather than jumping there. See applyDisplayScale.
   uiScale = displayScale.zoomFor(
-    { x: saved.x || 0, y: saved.y || 0, width: saved.width || 1280, height: saved.height || 800 },
+    { x: saved.x ?? display.workArea.x, y: saved.y ?? display.workArea.y, ...size },
     config.settings.displayScale,
   );
   uiZoom = uiScale.zoom;
@@ -1044,7 +1115,7 @@ function createWindow() {
   const player = new Player({
     baseWindow,
     // The same switch as Chromium's GPU decoding: a driver that gets one wrong gets both wrong.
-    hwdec: config.settings.hwDecode !== false,
+    hwdec: config.settings.hwDecode !== false && !launchSoftwareRendering,
     // Where the video belongs. Only interesting once the grid is tiling more than one thing: on
     // its own, the Jellyfin view already fills the content area, and null says exactly that.
     // Otherwise mpv would cover the whole window and hide the services beside it.
@@ -1275,6 +1346,7 @@ function createWindow() {
   baseWindow.on('move', applyDisplayScaleSoon);
   baseWindow.on('resize', applyDisplayScaleSoon);
   const onDisplayChange = () => {
+    fitToDisplay();
     displayScale.refresh().then(applyDisplayScaleSoon);
   };
   screen.on('display-added', onDisplayChange);
@@ -1396,13 +1468,13 @@ function buildTray() {
   tray.setToolTip('StreamHub');
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Show StreamHub', click: showWindow },
+      { label: t('Show StreamHub'), click: showWindow },
       // The tray is there to keep a stream running with the window out of the way, so pausing it
       // should not mean bringing the window back — nor depend on the panel having media controls.
-      { label: 'Play / Pause', click: () => mediaPlayPause(null) },
+      { label: t('Play / Pause'), click: () => mediaPlayPause(null) },
       { type: 'separator' },
       {
-        label: 'Quit',
+        label: t('Quit'),
         click: () => {
           quitting = true;
           app.quit();
@@ -1447,7 +1519,7 @@ function buildAppMenu() {
   const serviceKeys = [];
   for (let n = 1; n <= 9; n += 1) {
     serviceKeys.push({
-      label: `Service ${n}`,
+      label: t('Service {n}', { n }),
       accelerator: `CmdOrCtrl+${n}`,
       click: () => {
         const service = config.services[n - 1];
@@ -1462,18 +1534,18 @@ function buildAppMenu() {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
-        label: 'View',
+        label: t('View'),
         submenu: [
-          { role: 'togglefullscreen' },
+          { role: 'togglefullscreen', label: t('Fullscreen') },
           {
-            label: 'Reload',
+            label: t('Reload'),
             accelerator: 'CmdOrCtrl+R',
             click: () => {
               if (viewManager) viewManager.reloadActive();
             },
           },
           {
-            label: 'Back',
+            label: t('Back'),
             accelerator: 'Alt+Left',
             click: () => {
               if (viewManager) viewManager.goBack();
@@ -1481,12 +1553,12 @@ function buildAppMenu() {
           },
           { type: 'separator' },
           {
-            label: 'Toggle Sidebar',
+            label: t('Toggle sidebar'),
             accelerator: 'CmdOrCtrl+Shift+B',
             click: () => revealOrToggleSidebar(),
           },
           {
-            label: 'Grid',
+            label: t('Grid view'),
             accelerator: 'CmdOrCtrl+Shift+G',
             click: () => {
               if (viewManager) setGridMode(!gridMode);
@@ -1496,16 +1568,16 @@ function buildAppMenu() {
           ...serviceKeys,
           { type: 'separator' },
           {
-            label: 'Removed services',
+            label: t('Removed services'),
             click: () => openSheet('removed'),
           },
           {
-            label: 'Settings',
+            label: t('Settings'),
             accelerator: 'CmdOrCtrl+,',
             click: () => openSheet('settings'),
           },
           { type: 'separator' },
-          { role: 'quit' },
+          { role: 'quit', label: t('Quit') },
         ],
       },
     ]),
@@ -1538,6 +1610,29 @@ function handleChrome(channel, handler) {
 }
 
 handleChrome('get-config', () => statePayload());
+
+// ---- Language ----
+// Asked by the preloads of the app's own pages as they load. Nothing in it is private, so whoever
+// has the bridge may have the answer.
+ipcMain.on('ui-language', (event) => {
+  event.returnValue = i18n.current();
+});
+
+function systemLanguage() {
+  return app.getPreferredSystemLanguages()[0] || app.getLocale();
+}
+
+handleChrome('set-language', (_e, value) => {
+  config.settings.language = i18n.cleanLanguage(value);
+  persist();
+  sendToUi('language', i18n.setLanguage(config.settings.language, systemLanguage()));
+  // The menus are built with their words in them.
+  buildAppMenu();
+  destroyTray();
+  applyTraySetting();
+  broadcast();
+  return config.settings.language;
+});
 
 onChrome('switch-service', (_e, serviceId) => switchService(serviceId));
 
@@ -1787,7 +1882,7 @@ ipcMain.handle('jellyfin-player', async (event, method, payload) => {
             event.sender.send('jellyfin-event', {
               type: 'error',
               code: 'refused',
-              message: 'StreamHub only plays from the server it is set up for',
+              message: t('StreamHub only plays from the server it is set up for'),
             });
           }
           return false;
@@ -2112,7 +2207,7 @@ function readSiteAddress(input) {
 
 handleChrome('add-service', (_e, name, input) => {
   const url = readSiteAddress(input);
-  if (!url) return { ok: false, error: 'That cannot be read as a web address.' };
+  if (!url) return { ok: false, error: t('That cannot be read as a web address.') };
   // Already in the list, or in the removed one: point at it rather than adding a twin that would
   // share nothing with it — not even the login.
   //
@@ -2128,9 +2223,9 @@ handleChrome('add-service', (_e, name, input) => {
     }
   };
   const existing = config.services.find(same);
-  if (existing) return { ok: false, error: `${existing.name} is already in the sidebar.` };
+  if (existing) return { ok: false, error: t('{name} is already in the sidebar.', { name: existing.name }) };
   const removed = config.removed.find(same);
-  if (removed) return { ok: false, error: `${removed.name} is in the removed list — restore it from there.` };
+  if (removed) return { ok: false, error: t('{name} is in the removed list — restore it from there.', { name: removed.name }) };
 
   const host = url.hostname.replace(/^www\./, '');
   const label = (typeof name === 'string' ? name.trim() : '').slice(0, 40) || host.slice(0, 40);
@@ -2143,7 +2238,7 @@ handleChrome('add-service', (_e, name, input) => {
     url: url.href,
     color: CUSTOM_COLORS[count % CUSTOM_COLORS.length],
   });
-  if (!service) return { ok: false, error: 'That cannot be read as a web address.' };
+  if (!service) return { ok: false, error: t('That cannot be read as a web address.') };
   config.services.push(service);
   persist();
   // Opened at once: adding a site is asking to go there, and its first visit is what signs in and
@@ -2210,32 +2305,35 @@ function describeProbeError(err, url) {
   const name = (err && err.name) || '';
   const code = (err && err.cause && err.cause.code) || (err && err.code) || '';
   if (name === 'TimeoutError' || name === 'AbortError') {
-    return (
-      `No answer from ${url} within ${PROBE_TIMEOUT_MS / 1000} seconds. ` +
-      'Is the server on, and reachable from this machine?'
+    return t(
+      'No answer from {url} within {n} seconds. Is the server on, and reachable from this machine?',
+      { url, n: PROBE_TIMEOUT_MS / 1000 },
     );
   }
-  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return `No such host as ${url}.`;
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return t('No such host as {url}.', { url });
   if (code === 'ECONNREFUSED') {
-    return `Nothing is listening at ${url}. Check the port — Jellyfin's own default is 8096.`;
+    return t(
+      "Nothing is listening at {url}. Check the port — Jellyfin's own default is 8096.",
+      { url },
+    );
   }
   if (code === 'ECONNRESET' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
-    return `Could not reach ${url} from this machine.`;
+    return t('Could not reach {url} from this machine.', { url });
   }
   if (/CERT|SSL|TLS/i.test(code)) {
-    return (
-      'The server\'s HTTPS certificate is not one this app will accept. Over the local network ' +
-      'use plain http, or give the server a real certificate.'
+    return t(
+      "The server's HTTPS certificate is not one this app will accept. Over the local network " +
+        'use plain http, or give the server a real certificate.',
     );
   }
-  return `Could not reach ${url}.`;
+  return t('Could not reach {url}.', { url });
 }
 
 // Is there a Jellyfin server at this address? Never throws at the page: a failure is a message.
 ipcMain.handle('probe-server', async (event, input) => {
-  if (!fromSetupPage(event)) return { ok: false, url: '', error: 'Not allowed.' };
+  if (!fromSetupPage(event)) return { ok: false, url: '', error: t('Not allowed.') };
   const url = normalizeServerUrl(input);
-  if (!url) return { ok: false, url: '', error: 'That cannot be read as an address.' };
+  if (!url) return { ok: false, url: '', error: t('That cannot be read as an address.') };
   try {
     const res = await fetch(`${url}${JELLYFIN_PUBLIC_INFO}`, {
       headers: { accept: 'application/json' },
@@ -2245,9 +2343,11 @@ ipcMain.handle('probe-server', async (event, input) => {
       return {
         ok: false,
         url,
-        error:
-          `Something answered at ${url}, but with ${res.status}. ` +
-          'If Jellyfin is served under a path, include it.',
+        error: t(
+          'Something answered at {url}, but with {status}. ' +
+            'If Jellyfin is served under a path, include it.',
+          { url, status: res.status },
+        ),
       };
     }
     const info = await res.json().catch(() => null);
@@ -2255,7 +2355,7 @@ ipcMain.handle('probe-server', async (event, input) => {
       return {
         ok: false,
         url,
-        error: `Something answered at ${url}, but it was not a Jellyfin server.`,
+        error: t('Something answered at {url}, but it was not a Jellyfin server.', { url }),
       };
     }
     return {
@@ -2420,11 +2520,13 @@ handleChrome('clear-service-data', async (_e, serviceId) => {
   if (!service) return false;
   const r = await dialog.showMessageBox(baseWindow, {
     type: 'warning',
-    message: `Sign out of ${service.name}?`,
-    detail:
-      `This clears ${service.name}'s cookies, storage and cache, so you will be signed out ` +
-      'and it may ask you to verify this device again next time. Nothing else is affected.',
-    buttons: ['Sign out', 'Cancel'],
+    message: t('Sign out of {name}?', { name: service.name }),
+    detail: t(
+      "This clears {name}'s cookies, storage and cache, so you will be signed out " +
+        'and it may ask you to verify this device again next time. Nothing else is affected.',
+      { name: service.name },
+    ),
+    buttons: [t('Sign out'), t('Cancel')],
     defaultId: 1,
     cancelId: 1,
   });
@@ -2482,6 +2584,14 @@ handleChrome('set-hw-decode', (_e, on) => {
   persist();
   broadcast();
   return config.settings.hwDecode;
+});
+
+// Drawing without the graphics card (see the top of this file). A launch flag too, same as above.
+handleChrome('set-software-rendering', (_e, on) => {
+  config.settings.softwareRendering = on === true;
+  persist();
+  broadcast();
+  return config.settings.softwareRendering;
 });
 
 // The XWayland vsync workaround (see the top of this file). A launch flag too, same as above.
@@ -2715,9 +2825,9 @@ async function downloadAndInstall(info) {
   if (process.platform === 'win32') {
     const r = await dialog.showMessageBox(uiParent(), {
       type: 'info',
-      message: `StreamHub v${info.version} is ready`,
-      detail: 'Restart now to finish updating?',
-      buttons: ['Restart now', 'Later'],
+      message: t('StreamHub v{version} is ready', { version: info.version }),
+      detail: t('Restart now to finish updating?'),
+      buttons: [t('Restart now'), t('Later')],
       defaultId: 0,
       cancelId: 1,
     });
@@ -2732,14 +2842,18 @@ async function downloadAndInstall(info) {
   const renamed = appImageWillBeRenamed();
   const r = await dialog.showMessageBox(uiParent(), {
     type: 'info',
-    message: `StreamHub v${info.version} is ready`,
-    detail: renamed
-      ? 'Restart now to finish updating?\n\nThis update also drops the version number from ' +
-        `the AppImage's filename (it becomes "StreamHub.AppImage"), so shortcuts and pinned ` +
-        'icons will need pointing at it one last time. From then on the file keeps its name ' +
-        'and path, and updates will no longer break them.'
-      : 'Restart now to finish updating?',
-    buttons: ['Restart now', 'Later'],
+    message: t('StreamHub v{version} is ready', { version: info.version }),
+    detail:
+      t('Restart now to finish updating?') +
+      (renamed
+        ? `\n\n${t(
+            'This update also drops the version number from the AppImage\'s filename (it becomes ' +
+              '"StreamHub.AppImage"), so shortcuts and pinned icons will need pointing at it one ' +
+              'last time. From then on the file keeps its name and path, and updates will no ' +
+              'longer break them.',
+          )}`
+        : ''),
+    buttons: [t('Restart now'), t('Later')],
     defaultId: 0,
     cancelId: 1,
   });
@@ -2794,11 +2908,13 @@ async function checkForUpdatesInteractive() {
       if (newer) {
         const r = await dialog.showMessageBox(uiParent(), {
           type: 'info',
-          message: `Update available: v${latest.version}`,
-          detail:
-            `You're on v${current}. This copy of StreamHub can't update itself, so the new ` +
-            'build has to be downloaded manually.\n\nOpen the download page?',
-          buttons: ['Download', 'Later'],
+          message: t('Update available: v{version}', { version: latest.version }),
+          detail: `${t(
+            "You're on v{current}. This copy of StreamHub can't update itself, so the new " +
+              'build has to be downloaded manually.',
+            { current },
+          )}\n\n${t('Open the download page?')}`,
+          buttons: [t('Download'), t('Later')],
           defaultId: 0,
           cancelId: 1,
         });
@@ -2807,8 +2923,8 @@ async function checkForUpdatesInteractive() {
       }
       dialog.showMessageBox(uiParent(), {
         type: 'info',
-        message: "You're up to date",
-        detail: `StreamHub v${current} is the latest version.`,
+        message: t("You're up to date"),
+        detail: t('StreamHub v{version} is the latest version.', { version: current }),
       });
       return { hasUpdate: false, latest: latest.version, current };
     }
@@ -2821,17 +2937,17 @@ async function checkForUpdatesInteractive() {
     if (!newer) {
       dialog.showMessageBox(uiParent(), {
         type: 'info',
-        message: "You're up to date",
-        detail: `StreamHub v${current} is the latest version.`,
+        message: t("You're up to date"),
+        detail: t('StreamHub v{version} is the latest version.', { version: current }),
       });
       return { hasUpdate: false, latest, current };
     }
 
     const r = await dialog.showMessageBox(uiParent(), {
       type: 'info',
-      message: `Update available: v${latest}`,
-      detail: `You're on v${current}. Download and install it now?`,
-      buttons: ['Install', 'Later'],
+      message: t('Update available: v{version}', { version: latest }),
+      detail: t("You're on v{current}. Download and install it now?", { current }),
+      buttons: [t('Install'), t('Later')],
       defaultId: 0,
       cancelId: 1,
     });
@@ -2845,9 +2961,9 @@ async function checkForUpdatesInteractive() {
     // metadata, flaky network) — offer the browser download instead.
     const r = await dialog.showMessageBox(uiParent(), {
       type: 'error',
-      message: 'Update failed',
-      detail: `${message}\n\nOpen the download page instead?`,
-      buttons: ['Open download page', 'Close'],
+      message: t('Update failed'),
+      detail: `${message}\n\n${t('Open the download page instead?')}`,
+      buttons: [t('Open download page'), t('Close')],
       defaultId: 0,
       cancelId: 1,
     });
@@ -2869,6 +2985,8 @@ app.whenReady().then(async () => {
   // A losing instance has already called app.quit() above. Should it get here first anyway, stop
   // before Widevine, the config and the service views — none of the profile may be touched.
   if (!gotInstanceLock) return;
+  // First, so that anything said from here on is said in it.
+  i18n.setLanguage(config.settings.language, systemLanguage());
   if (sandboxOff) {
     // eslint-disable-next-line no-console
     console.warn(

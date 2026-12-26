@@ -22,6 +22,7 @@ const {
   needsSetup,
 } = require('./services');
 const { adblocker } = require('./adblock');
+const { t, offlineStrings } = require('./i18n');
 const { isYouTubeHost, isTwitchHost, isCrunchyrollHost, isRumbleHost } = require('./enhance');
 const { controllerJs: youtubeControllerJs } = require('./enhance-youtube');
 const { controllerJs: twitchControllerJs } = require('./enhance-twitch');
@@ -247,9 +248,9 @@ function attachContextMenu(wc, fallbackWindow) {
       for (const word of suggestions) {
         items.push({ label: word, click: () => wc.replaceMisspelling(word) });
       }
-      if (!suggestions.length) items.push({ label: 'No suggestions', enabled: false });
+      if (!suggestions.length) items.push({ label: t('No suggestions'), enabled: false });
       items.push({
-        label: 'Add to dictionary',
+        label: t('Add to dictionary'),
         click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord),
       });
       separate();
@@ -257,28 +258,28 @@ function attachContextMenu(wc, fallbackWindow) {
 
     if (params.linkURL && isWebUrl(params.linkURL)) {
       items.push({
-        label: 'Open link in browser',
+        label: t('Open link in browser'),
         click: () => shell.openExternal(params.linkURL).catch(() => {}),
       });
-      items.push({ label: 'Copy link address', click: () => clipboard.writeText(params.linkURL) });
+      items.push({ label: t('Copy link address'), click: () => clipboard.writeText(params.linkURL) });
       separate();
     }
 
     if (params.mediaType === 'image' && params.hasImageContents) {
-      items.push({ label: 'Copy image', click: () => wc.copyImageAt(params.x, params.y) });
+      items.push({ label: t('Copy image'), click: () => wc.copyImageAt(params.x, params.y) });
       separate();
     }
 
     if (params.isEditable) {
       items.push(
-        { label: 'Cut', enabled: Boolean(flags.canCut), click: () => wc.cut() },
-        { label: 'Copy', enabled: Boolean(flags.canCopy), click: () => wc.copy() },
-        { label: 'Paste', enabled: Boolean(flags.canPaste), click: () => wc.paste() },
+        { label: t('Cut'), enabled: Boolean(flags.canCut), click: () => wc.cut() },
+        { label: t('Copy'), enabled: Boolean(flags.canCopy), click: () => wc.copy() },
+        { label: t('Paste'), enabled: Boolean(flags.canPaste), click: () => wc.paste() },
         { type: 'separator' },
-        { label: 'Select all', enabled: Boolean(flags.canSelectAll), click: () => wc.selectAll() },
+        { label: t('Select all'), enabled: Boolean(flags.canSelectAll), click: () => wc.selectAll() },
       );
     } else if (params.selectionText && flags.canCopy) {
-      items.push({ label: 'Copy', click: () => wc.copy() });
+      items.push({ label: t('Copy'), click: () => wc.copy() });
     }
 
     while (items.length && items[items.length - 1].type === 'separator') items.pop();
@@ -889,7 +890,12 @@ class ViewManager {
       // offline page itself.
       view.__failedUrl = validatedURL;
       wc.loadFile(path.join(__dirname, 'ui', 'offline.html'), {
-        query: { name: service.name, color: service.color || '#5aa9c9', url: validatedURL },
+        query: {
+          name: service.name,
+          color: service.color || '#5aa9c9',
+          url: validatedURL,
+          language: offlineStrings(),
+        },
       });
     });
 
@@ -1011,6 +1017,7 @@ class ViewManager {
             color: service.color || '#5aa9c9',
             url: lastUrl,
             reason: 'crashed',
+            language: offlineStrings(),
           },
         });
       }, 1000);

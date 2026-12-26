@@ -10,6 +10,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('setup', {
+  language: ipcRenderer.sendSync('ui-language'),
   // Ask whether there is a Jellyfin server at this address, before anything is saved. Resolves
   // to { ok: true, url, name, version } or { ok: false, url, error } — never rejects, so the
   // page always has something to say.

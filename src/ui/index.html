@@ -6,7 +6,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;"
     />
-    <title>StreamHub</title>
+    <title translate="no">StreamHub</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -75,7 +75,7 @@
           <span class="bars"></span>
         </button>
         <svg class="ico brand-mark" aria-hidden="true"><use href="#i-mark" /></svg>
-        <span class="brand-text">Stream<b>Hub</b></span>
+        <span class="brand-text" translate="no">Stream<b>Hub</b></span>
       </div>
 
       <ul id="service-list" class="services"></ul>
@@ -134,7 +134,7 @@
           </button>
         </div>
         <div class="app-meta">
-          <span id="app-version">v—</span>
+          <span id="app-version" translate="no">v—</span>
           <button id="btn-settings" title="Settings">
             <svg class="ico gear" aria-hidden="true"><use href="#i-gear" /></svg>
             <span class="btn-label">Settings</span>
@@ -170,7 +170,7 @@
           aria-controls="palette-list"
           aria-autocomplete="list"
         />
-        <kbd aria-hidden="true">Esc</kbd>
+        <kbd aria-hidden="true" translate="no">Esc</kbd>
       </label>
       <!-- The keyboard never leaves the input, so the list is a listbox the input points into
            (aria-activedescendant, set by renderer.js) — that is what lets a screen reader say
@@ -180,9 +180,9 @@
            rebuilt on every keystroke, and reading all of it each time would drown the typing. -->
       <p id="palette-status" class="visually-hidden" role="status" aria-live="polite"></p>
       <p class="palette-hint">
-        <span><kbd>↑</kbd><kbd>↓</kbd> choose</span>
-        <span><kbd>Enter</kbd> switch</span>
-        <span><kbd>Shift</kbd><kbd>Enter</kbd> add a pane</span>
+        <span><kbd translate="no">↑</kbd><kbd translate="no">↓</kbd> choose</span>
+        <span><kbd translate="no">Enter</kbd> switch</span>
+        <span><kbd translate="no">Shift</kbd><kbd translate="no">Enter</kbd> add a pane</span>
       </p>
     </div>
 
@@ -201,11 +201,11 @@
              and the two ways out of it, both of which are the machine's to change. -->
         <div id="sandbox-note" class="sheet-note" role="note" hidden>
           <span class="sheet-note-title">Running without Chromium's sandbox</span>
-          This machine restricts unprivileged user namespaces (Ubuntu 23.10 and later, through
-          AppArmor's <code>apparmor_restrict_unprivileged_userns</code>, or a hardened kernel), so
-          the AppImage started with <code>--no-sandbox</code> and the service pages run with no OS
-          sandbox around them. An AppArmor profile that grants <code>userns</code> to the AppImage,
-          or turning that sysctl off, brings it back on the next start.
+          <span>This machine restricts unprivileged user namespaces (Ubuntu 23.10 and later, through
+          AppArmor's <code translate="no">apparmor_restrict_unprivileged_userns</code>, or a hardened kernel), so
+          the AppImage started with <code translate="no">--no-sandbox</code> and the service pages run with no OS
+          sandbox around them. An AppArmor profile that grants <code translate="no">userns</code> to the AppImage,
+          or turning that sysctl off, brings it back on the next start.</span>
         </div>
 
         <section class="settings-section">
@@ -231,7 +231,7 @@
         </section>
 
         <section class="settings-section">
-          <h2>YouTube</h2>
+          <h2 translate="no">YouTube</h2>
           <div class="settings">
             <label class="setting" for="chk-theater">
               <input type="checkbox" id="chk-theater" />
@@ -248,7 +248,7 @@
         </section>
 
         <section class="settings-section">
-          <h2>Twitch</h2>
+          <h2 translate="no">Twitch</h2>
           <div class="settings">
             <label class="setting" for="chk-twitch-theater">
               <input type="checkbox" id="chk-twitch-theater" />
@@ -265,7 +265,7 @@
         </section>
 
         <section class="settings-section">
-          <h2>Crunchyroll</h2>
+          <h2 translate="no">Crunchyroll</h2>
           <div class="settings">
             <label class="setting" for="chk-crunchyroll-theater">
               <input type="checkbox" id="chk-crunchyroll-theater" />
@@ -282,7 +282,7 @@
         </section>
 
         <section class="settings-section">
-          <h2>Rumble</h2>
+          <h2 translate="no">Rumble</h2>
           <div class="settings">
             <label class="setting" for="chk-rumble-theater">
               <input type="checkbox" id="chk-rumble-theater" />
@@ -328,6 +328,17 @@
         <section class="settings-section">
           <h2>Display</h2>
           <div class="settings">
+            <label class="setting setting-select" for="sel-language">
+              <span class="setting-text">
+                <span class="setting-title">Language</span>
+                <span class="setting-sub">For StreamHub itself. Each site keeps the language you set there</span>
+              </span>
+              <span class="select-wrap">
+                <select id="sel-language" translate="no"></select>
+                <svg class="ico" aria-hidden="true"><use href="#i-chevron" /></svg>
+              </span>
+            </label>
+
             <label class="setting setting-select" for="sel-scale">
               <span class="setting-text">
                 <span class="setting-title">Size on this monitor</span>
@@ -341,8 +352,8 @@
           </div>
           <p class="section-note" id="scale-note">
             Auto asks the desktop what scale the monitor is set to and follows the window from one
-            monitor to the next. Pick a fixed size if the desktop cannot say, or if you would rather
-            have the app larger or smaller than it thinks.
+            monitor to the next. Pick a fixed size if you would rather have the app larger or smaller
+            than the desktop thinks.
           </p>
         </section>
 
@@ -365,7 +376,15 @@
               </span>
             </label>
 
-            <!-- Offered only once one of the two start-up switches above no longer matches what this
+            <label class="setting" for="chk-software">
+              <input type="checkbox" id="chk-software" />
+              <span class="setting-text">
+                <span class="setting-title">Draw without the graphics card</span>
+                <span class="setting-sub" id="sub-software">Only for a machine whose graphics driver garbles or crashes the app. Everything is slower. Applies the next time StreamHub starts</span>
+              </span>
+            </label>
+
+            <!-- Offered only once one of the start-up switches above no longer matches what this
                  run started with: "restart for this to take effect" with nothing to restart by
                  means quitting from the tray and finding the AppImage again. -->
             <div class="setting-extra" id="restart-extra" hidden>
@@ -404,7 +423,7 @@
           <h2>Updates</h2>
           <div class="setting update-row">
             <span class="setting-text">
-              <span class="setting-title" id="update-title">StreamHub</span>
+              <span class="setting-title" id="update-title" translate="no">StreamHub</span>
               <span class="setting-sub" id="update-sub">StreamHub looks for a new version in the background; nothing is downloaded until you say so.</span>
             </span>
             <button id="btn-update" title="Check for updates">Check for updates</button>
@@ -433,7 +452,7 @@
           <form id="add-site" class="add-site" autocomplete="off" novalidate>
             <label class="add-site-field">
               <span class="add-site-label">Name</span>
-              <input id="add-site-name" type="text" maxlength="40" spellcheck="false" placeholder="Pluto TV" />
+              <input id="add-site-name" type="text" maxlength="40" spellcheck="false" placeholder="Pluto TV" translate="no" />
             </label>
             <label class="add-site-field">
               <span class="add-site-label">Address</span>
@@ -444,6 +463,8 @@
                 maxlength="2048"
                 spellcheck="false"
                 placeholder="pluto.tv"
+                translate="no"
+                dir="ltr"
                 required
               />
             </label>
@@ -465,7 +486,7 @@
 
     <!-- Right-click menu for a service row. Hidden until a row is right-clicked. -->
     <div id="service-menu" class="context-menu" hidden role="menu" aria-labelledby="menu-title">
-      <div class="context-title" id="menu-title">Service</div>
+      <div class="context-title" id="menu-title" translate="no">Service</div>
       <button id="menu-adblock" class="context-item" role="menuitem">Block ads here</button>
       <!-- Self-hosted services only (Jellyfin): the way back to the page that asks where the
            server is. Hidden on everything else, whose address is not the user's to choose. -->
@@ -478,6 +499,7 @@
       <button id="menu-signout" class="context-item danger" role="menuitem">Sign out / clear data</button>
     </div>
 
+    <script src="translate.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

@@ -392,7 +392,7 @@ body.stowed:not(.peeking) .service .eq i {
 /* The delete button takes the count's place on hover or focus, without reserving space at rest. */
 body:not(.grid-mode):not(.collapsed) .service:hover,
 body:not(.grid-mode):not(.collapsed) .service:has(.del:focus-visible) {
-  padding-right: 30px;
+  padding-inline-end: 30px;
 }
 .service:hover .shield,
 .service:has(.del:focus-visible) .shield,
@@ -404,7 +404,7 @@ body:not(.grid-mode):not(.collapsed) .service:has(.del:focus-visible) {
 
 .service .del {
   position: absolute;
-  right: 6px;
+  inset-inline-end: 6px;
   top: 50%;
   transform: translateY(-50%);
   display: grid;
@@ -662,7 +662,7 @@ body.grid-full #service-list .service {
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: color var(--ease), background var(--ease);
 }
@@ -727,7 +727,7 @@ body.grid-full #service-list .service {
   justify-content: space-between;
   gap: 6px;
   margin-top: 6px;
-  padding-left: 8px;
+  padding-inline-start: 8px;
 }
 #app-version {
   font-family: var(--font-mono);
@@ -790,7 +790,7 @@ body.collapsed.update-available #app-version::after {
   display: inline-block;
   width: 6px;
   height: 6px;
-  margin-left: 6px;
+  margin-inline-start: 6px;
   vertical-align: 1px;
   border-radius: 50%;
   background: var(--accent);
@@ -817,6 +817,7 @@ body.stowed.peeking #sidebar {
   left: 0;
   width: var(--peek-width);
   height: 100%;
+  touch-action: none; /* a swipe in from the edge is ours, not a scroll */
 }
 .edge-strip::after {
   content: "";
@@ -897,7 +898,7 @@ body.collapsed .list-actions button > span {
 body.collapsed .app-meta {
   flex-direction: column;
   gap: 4px;
-  padding-left: 0;
+  padding-inline-start: 0;
 }
 body.collapsed #btn-settings {
   justify-content: center;
@@ -952,7 +953,7 @@ body.collapsed #btn-settings .gear {
 .context-item {
   display: block;
   width: 100%;
-  text-align: left;
+  text-align: start;
   height: 30px;
   padding: 0 8px;
   border: none;
@@ -1219,7 +1220,7 @@ kbd {
   gap: 3px;
 }
 .palette-hint kbd {
-  margin-right: 3px;
+  margin-inline-end: 3px;
 }
 
 .palette-empty {
@@ -1295,7 +1296,7 @@ kbd {
   align-self: center;
   width: 32px;
   height: 18px;
-  margin-left: auto;
+  margin-inline-start: auto;
   border: none;
   border-radius: 999px;
   background: #34363d;
@@ -1306,7 +1307,7 @@ kbd {
   content: "";
   position: absolute;
   top: 2px;
-  left: 2px;
+  inset-inline-start: 2px;
   width: 14px;
   height: 14px;
   border-radius: 999px;
@@ -1337,7 +1338,7 @@ kbd {
 .select-wrap {
   position: relative;
   flex-shrink: 0;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 .select-wrap select {
   appearance: none;
@@ -1358,7 +1359,7 @@ kbd {
 }
 .select-wrap .ico {
   position: absolute;
-  right: 8px;
+  inset-inline-end: 8px;
   top: 50%;
   transform: translateY(-50%);
   font-size: 12px;
@@ -1606,4 +1607,93 @@ body.collapsed .services-empty {
   font-size: 13px;
   text-align: center;
   margin-top: 40px;
+}
+
+/* ---- Touch ----
+   body.touch: the last input was a finger (see `touched` in renderer.js), whatever else is attached.
+   A tap leaves :hover stuck on the row, so what hovering reveals has to be undone. */
+body.touch .service .del {
+  display: none;
+}
+body.touch:not(.grid-mode):not(.collapsed) .service:hover {
+  padding-inline-end: 8px;
+}
+body.touch .service:hover .shield {
+  opacity: 1;
+}
+body.touch .service:hover .eq {
+  opacity: 1;
+}
+body.touch .pane-close {
+  opacity: 1;
+}
+
+/* Where a finger is the main pointer — a tablet, not a laptop that happens to have a touchscreen. */
+@media (pointer: coarse) {
+  .service,
+  .list-actions button,
+  .toolbar button,
+  .context-item,
+  .palette-list li,
+  #btn-collapse,
+  #btn-settings,
+  #btn-update,
+  #btn-refresh-filters,
+  .pill-btn,
+  #add-site-btn,
+  .sheet-close,
+  .grid-layout button {
+    min-height: 44px;
+  }
+  .sheet-close {
+    min-width: 44px;
+  }
+  .service .grid-num,
+  .pane-close {
+    min-width: 28px;
+    min-height: 28px;
+  }
+  /* Something to see and aim for while the sidebar is away; a mouse finds the edge by itself. */
+  .edge-strip::before {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: 50%;
+    width: 4px;
+    height: 48px;
+    margin-top: -24px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.35);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  }
+  /* 62% of a narrow screen is too little for a settings row. */
+  .sheet {
+    width: min(460px, 88vw);
+  }
+}
+
+/* ---- Right to left ----
+   For Arabic the words, rows and switches turn round by themselves (the rules above say start and
+   end). The sidebar and the sheets stay on the sides they are on: main.js sizes the chrome view
+   from the window's left edge, and the page beside it does not move either. What pictures the
+   window, or is typed left to right in any language, does not turn. */
+[dir="rtl"] .grid-preview,
+[dir="rtl"] .palette-list .where,
+[dir="rtl"] code,
+[dir="rtl"] kbd {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+/* A service's name keeps its own order ("Disney+", not "+Disney") on the side the row reads from. */
+[dir="rtl"] .service .label,
+[dir="rtl"] .palette-list li > span:nth-child(2),
+[dir="rtl"] #menu-title {
+  unicode-bidi: plaintext;
+  text-align: right;
+}
+[dir="rtl"] #btn-back .ico {
+  transform: scaleX(-1);
+}
+[dir="rtl"] .setting input[type="checkbox"]:checked::after {
+  transform: translateX(-14px);
 }
